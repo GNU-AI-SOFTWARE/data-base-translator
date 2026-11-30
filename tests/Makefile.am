@@ -12,7 +12,7 @@
 AM_CPPFLAGS = -I$(top_srcdir)/src
 AM_CFLAGS = $(C23_CFLAGS) -Wall -Wextra
 
-TESTS = test_contract test_cli.sh test_protocol.sh test_pg.sh
+TESTS = test_contract test_cli.sh test_protocol.sh test_pg.sh test_security.sh
 check_PROGRAMS = test_contract
 
 test_contract_SOURCES = test_contract.c
