@@ -1,3 +1,8 @@
+- [x] Phase 5.2 : ingestion idempotente de `feedback` (2026-12-02) :
+      lookup `(prompt, response)` avant INSERT (nouvel énoncé préparé
+      `dbt_sel_feedback`), schéma gelé inchangé ; second passage →
+      `{"duplicate": id}` avec l'id existant + compteur `duplicates`.
+      Test : `test_pg.sh` section 5 (doublons = 0 au second passage).
 # ToDo
 
 - [x] Select `"order": "id DESC"` (2026-12-02) : clé optionnelle,

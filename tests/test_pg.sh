@@ -151,6 +151,19 @@ OUT=$(printf '%s\n' \
 printf '%s' "$OUT" | grep -q '{"ok": true, "id": 3}' \
     || fail "the second training row must be attributed the next id"
 
+# --- 5. Phase 5.2: feedback ingestion is idempotent -------------------
+# Same (prompt, response) submitted twice: the second is a duplicate
+# carrying the EXISTING id, and the table holds exactly one row.
+FB='{"table": "feedback", "row": {"prompt": "q1", "response": "r1", "rating": "good", "source_url": "test://fb"}}'
+OUT=$(printf '%s\n' "$FB" | "$BINARY" --conninfo "$CONNINFO" 2>/dev/null)
+printf '%s' "$OUT" | grep -q '{"ok": true, "id": 1}' \
+    || fail "the first feedback row must be attributed id 1: $OUT"
+OUT=$(printf '%s\n' "$FB" | "$BINARY" --conninfo "$CONNINFO" 2>/dev/null)
+printf '%s' "$OUT" | grep -q '{"duplicate": 1}' \
+    || fail "the second identical feedback must answer duplicate with id 1: $OUT"
+N=$($Q "select count(*) from feedback where prompt = 'q1'" 2>/dev/null)
+[ "$N" = "1" ] || fail "doublons = 0 au second passage: feedback holds $N rows, want 1"
+
 if [ "$FAIL" = 0 ]; then
     say "test_pg: OK"
     exit 0

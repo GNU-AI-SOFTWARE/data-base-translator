@@ -59,6 +59,7 @@ static struct
 #define STMT_INS_FEEDBACK   "dbt_ins_feedback"
 #define STMT_INS_MODEL      "dbt_ins_models"
 #define STMT_SEL_CHECKSUM   "dbt_sel_checksum"
+#define STMT_SEL_FEEDBACK   "dbt_sel_feedback"
 
 /* PostgreSQL type OIDs, so the server never has to infer: the
  * contract decides the types, not the values of the day. */
@@ -135,8 +136,14 @@ prepare_statements (void)
     " VALUES ($1, $2, $3) RETURNING id";
   static const char sel_sql[] =
     "SELECT id FROM training_data WHERE checksum = $1";
+  /* Phase 5.2: feedback ingestion is idempotent — the schema is frozen
+   * (no new UNIQUE column), so the duplicate test is a lookup on the
+   * natural key (prompt, response) before the INSERT. */
+  static const char sel_fb_sql[] =
+    "SELECT id FROM feedback WHERE prompt = $1 AND response = $2";
+  static const Oid sel_fb_types[2] = { OID_TEXT, OID_TEXT };
 
-  PGresult *res[9];
+  PGresult *res[10];
   bool ok = true;
 
   res[0] = PQprepare (pg.conn, STMT_INS_RUNS, ins_runs_sql, 3,
@@ -157,8 +164,10 @@ prepare_statements (void)
                       ins_fb_types);
   res[8] = PQprepare (pg.conn, STMT_INS_MODEL, ins_model_sql, 3,
                       ins_model_types);
+  res[9] = PQprepare (pg.conn, STMT_SEL_FEEDBACK, sel_fb_sql, 2,
+                      sel_fb_types);
 
-  for (int i = 0; i < 9; i++)
+  for (int i = 0; i < 10; i++)
     {
       if (res[i] == NULL || PQresultStatus (res[i]) != PGRES_COMMAND_OK)
         ok = false;
@@ -296,6 +305,41 @@ exec_prepared_id (const char *stmt, const char *const *values,
       out = DBT_ST_TRANSPORT;
     }
 
+  if (res != NULL)
+    PQclear (res);
+  return out;
+}
+
+/* Phase 5.2: the existing id of a (prompt, response) feedback pair.
+ * DBT_ST_OK = found (*id set), DBT_ST_EMPTY = no such row yet. */
+static enum dbt_storage_status
+lookup_feedback (const char *prompt, const char *response, long long *id)
+{
+  const char *values[2] = { prompt, response };
+  const int lengths[2] = { 0, 0 };
+  PGresult *res;
+  enum dbt_storage_status out;
+
+  if (!ensure_connected ())
+    return DBT_ST_TRANSPORT;
+
+  res = PQexecPrepared (pg.conn, STMT_SEL_FEEDBACK, 2, values, lengths,
+                        NULL, 0);
+  if (res != NULL && PQresultStatus (res) == PGRES_TUPLES_OK)
+    {
+      if (PQntuples (res) >= 1)
+        {
+          *id = strtoll (PQgetvalue (res, 0, 0), NULL, 10);
+          out = DBT_ST_OK;
+        }
+      else
+        out = DBT_ST_EMPTY;
+    }
+  else
+    {
+      note_pg_error ();
+      out = DBT_ST_TRANSPORT;
+    }
   if (res != NULL)
     PQclear (res);
   return out;
@@ -752,6 +796,19 @@ pg_insert_feedback (const struct dbt_row_feedback *row, long long *id)
 {
   const char *values[4];
   const int lengths[4] = { 0, 0, 0, 0 };
+  long long existing = 0;
+  enum dbt_storage_status lk;
+
+  /* Phase 5.2: idempotent ingestion — the same (prompt, response) pair
+   * submitted twice is a duplicate, not a second row. */
+  lk = lookup_feedback (row->prompt, row->response, &existing);
+  if (lk == DBT_ST_OK)
+    {
+      *id = existing;
+      return DBT_ST_DUPLICATE;
+    }
+  if (lk == DBT_ST_TRANSPORT)
+    return DBT_ST_TRANSPORT;
 
   values[0] = row->prompt;
   values[1] = row->response;

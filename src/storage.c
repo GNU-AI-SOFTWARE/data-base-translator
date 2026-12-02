@@ -368,7 +368,9 @@ dbt_insert_feedback (const struct dbt_row_feedback *row, long long *id)
   (void) id;
   st = unavailable ();
 #endif
-  if (st == DBT_ST_INVALID)
+  if (st == DBT_ST_DUPLICATE)
+    dbt_state.counters.duplicates++;
+  else if (st == DBT_ST_INVALID)
     dbt_state.counters.invalid++;
   return st;
 }
