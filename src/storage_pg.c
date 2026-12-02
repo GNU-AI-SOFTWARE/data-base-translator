@@ -579,7 +579,7 @@ append_json_string (char *out, size_t cap, size_t len, const char *s)
 enum dbt_storage_status
 pg_select (enum dbt_table table, const char *where_col,
            const char *where_val, bool where_is_num, long limit,
-           char *out, size_t cap, long *count)
+           bool order_desc, char *out, size_t cap, long *count)
 {
   static const char *const tbl_name[] =
     { "", "runs", "run_instances", "training_data", "incidents",
@@ -624,7 +624,8 @@ pg_select (enum dbt_table table, const char *where_col,
     if (where_col != NULL)
       off += (size_t) snprintf (sql + off, sizeof sql - off,
                                 " WHERE %s = $1", where_col);
-    snprintf (sql + off, sizeof sql - off, " ORDER BY id LIMIT $%d",
+    snprintf (sql + off, sizeof sql - off, " ORDER BY id %sLIMIT $%d",
+              order_desc ? "DESC " : "",
               where_col != NULL ? 2 : 1);
   }
 

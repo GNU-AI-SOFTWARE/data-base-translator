@@ -52,6 +52,7 @@ enum dbt_storage_status pg_select (enum dbt_table table,
                                    const char *where_col,
                                    const char *where_val,
                                    bool where_is_num, long limit,
+                                   bool order_desc,
                                    char *out, size_t cap, long *count);
 
 bool pg_connected (void);

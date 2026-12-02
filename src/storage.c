@@ -261,17 +261,18 @@ dbt_insert_runs (const struct dbt_row_runs *row, long long *id)
 enum dbt_storage_status
 dbt_select (enum dbt_table table, const char *where_col,
             const char *where_val, bool where_is_num, long limit,
-            char *out, size_t cap, long *count)
+            bool order_desc, char *out, size_t cap, long *count)
 {
 #ifdef HAVE_LIBPQ
   return pg_select (table, where_col, where_val, where_is_num, limit,
-                    out, cap, count);
+                    order_desc, out, cap, count);
 #else
   (void) table;
   (void) where_col;
   (void) where_val;
   (void) where_is_num;
   (void) limit;
+  (void) order_desc;
   (void) out;
   (void) cap;
   (void) count;

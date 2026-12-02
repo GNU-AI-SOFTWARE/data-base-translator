@@ -1,4 +1,10 @@
-<!--
+# ToDo
+
+- [x] Select `"order": "id DESC"` (2026-12-02) : clé optionnelle,
+  seule valeur acceptée (autre → `invalid` sur `order`), jamais
+  injectée dans le SQL.  Utilisé par la recovery crash de
+  l'orchestrateur (runs les plus récents d'abord).  Test :
+  `test_contract.c` (accept / reject / injection rejetée).
 SPDX-License-Identifier: GPL-3.0-or-later
 Copyright (C) 2026 Claire Ivanenka <claire@gnu-ai.org>
 

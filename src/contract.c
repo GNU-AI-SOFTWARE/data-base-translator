@@ -1407,6 +1407,28 @@ dbt_parse (const char *line, size_t len,
             req->sel_has_limit = true;
           }
         }
+      else if (strncmp (key, "order", 5) == 0)
+        {
+          /* Optional row order for selects: only "id DESC" is supported
+           * (crash recovery scans the most recent rows first).  Any
+           * other value is rejected. */
+          size_t l = 0;
+          const char *v = parse_string (&sc, &l);
+
+          if (v == NULL)
+            {
+              req->invalid = DBT_INVALID_JSON;
+              return;
+            }
+          if (l == 7 && memcmp (v, "id DESC", 7) == 0)
+            req->sel_order_desc = true;
+          else
+            {
+              req->invalid = DBT_INVALID_VALUE;
+              strcpy (req->invalid_detail, "order");
+              return;
+            }
+        }
       else
         {
           req->invalid = DBT_INVALID_KEY;

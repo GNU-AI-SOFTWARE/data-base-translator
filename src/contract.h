@@ -172,6 +172,7 @@ struct dbt_request
     bool             sel_where_is_num;
     bool             sel_has_limit;
     long             sel_limit;
+    bool             sel_order_desc;   /* "order": "id DESC" (A3 ext.) */
   };
 
 /* Parse one complete instruction line (without its newline).

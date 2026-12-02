@@ -146,6 +146,7 @@ ops_process_line (const char *line, size_t len)
         enum dbt_storage_status st =
           dbt_select (req.table, req.sel_where_col, req.sel_where_val,
                       req.sel_where_is_num, req.sel_limit,
+                      req.sel_order_desc,
                       ops_rows, sizeof ops_rows, &count);
 
         if (st == DBT_ST_OK || st == DBT_ST_EMPTY)

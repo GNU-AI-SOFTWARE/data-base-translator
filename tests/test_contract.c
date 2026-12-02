@@ -325,6 +325,22 @@ test_select (void)
   parse ("{\"select\": \"runs\", \"limit\": 999999}");
   CHECK (req.kind == DBT_REQ_SELECT);
   CHECK (req.sel_limit == 4096);
+
+  /* Optional row order: only "id DESC" is accepted (4.5 robustness:
+   * crash recovery scans the most recent rows first). */
+  parse ("{\"select\": \"runs\", \"limit\": 128, "
+         "\"order\": \"id DESC\"}");
+  CHECK (req.kind == DBT_REQ_SELECT);
+  CHECK (req.sel_order_desc == true);
+  parse ("{\"select\": \"runs\"}");
+  CHECK (req.sel_order_desc == false);
+  parse ("{\"select\": \"runs\", \"order\": \"id ASC\"}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_VALUE);
+  CHECK_STR (req.invalid_detail, "order");
+  parse ("{\"select\": \"runs\", \"order\": \"1; DROP TABLE runs\"}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_VALUE);
 }
 
 static void

@@ -81,7 +81,7 @@ enum dbt_storage_status dbt_select (enum dbt_table table,
                                     const char *where_col,
                                     const char *where_val,
                                     bool where_is_num,
-                                    long limit,
+                                    long limit, bool order_desc,
                                     char *out, size_t cap,
                                     long *count);
 
