@@ -152,6 +152,7 @@ struct dbt_row_curated            /* phase 7.2: written by curate only */
     const char *params;               /* JSON object, required */
     const char *dataset_hash;         /* 64 lowercase hex, required */
     long long   rows;                 /* selected row count, >= 0 */
+    const char *selection;            /* JSON array of ids, required */
     const char *stats;                /* JSON object, required */
   };
 

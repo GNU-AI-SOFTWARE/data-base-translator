@@ -178,6 +178,7 @@ ops_do_curate (const struct dbt_request *req)
   struct dbt_row_curated row;
   char params_json[256];
   char stats_json[256];
+  char *selection_json = NULL;
   long long id = 0;
   enum dbt_storage_status st;
 
@@ -205,9 +206,27 @@ ops_do_curate (const struct dbt_request *req)
             " \"dropped_dup\": %ld, \"dropped_balance\": %ld}",
             res.total, res.kept, res.dropped_quality, res.dropped_dup,
             res.dropped_balance);
+  /* selection as a JSON array of ids (bounded by the response cap;
+   * the manifest is the trainer's input of phase 7.3) */
+  {
+    size_t cap = res.n * 22 + 4;
+    selection_json = malloc (cap);
+
+    if (selection_json)
+      {
+        size_t off = 0;
+
+        off += (size_t) snprintf (selection_json + off, cap - off, "[");
+        for (size_t i = 0; i < res.n && off < cap - 24; i++)
+          off += (size_t) snprintf (selection_json + off, cap - off,
+                                    "%s%lld", i ? "," : "", res.ids[i]);
+        snprintf (selection_json + off, cap - off, "]");
+      }
+  }
   row.params = params_json;
   row.dataset_hash = res.dataset_hash;
   row.rows = res.kept;
+  row.selection = selection_json ? selection_json : "[]";
   row.stats = stats_json;
   st = dbt_insert_curated (&row, &id);
 
@@ -220,6 +239,7 @@ ops_do_curate (const struct dbt_request *req)
   free (res.checksums);
   free (ctx.rows);
   free (ctx.arena);
+  free (selection_json);
   if (st == DBT_ST_TRANSPORT)
     {
       errno = EIO;

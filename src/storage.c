@@ -189,6 +189,7 @@ dbt_schema_ddl (void)
     "    params        JSONB NOT NULL,          -- curation parameters\n"
     "    dataset_hash  CHAR(64) NOT NULL,       -- SHA-256 of the selection\n"
     "    rows          BIGINT NOT NULL,         -- selected row count\n"
+    "    selection     JSONB NOT NULL,          -- selected training_data ids (phase 7.3 trainer input)\n"
     "    stats         JSONB NOT NULL           -- dropped_quality/dup/balance\n"
     ");\n";
 }

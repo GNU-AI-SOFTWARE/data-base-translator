@@ -145,11 +145,12 @@ prepare_statements (void)
     "SELECT id FROM feedback WHERE prompt = $1 AND response = $2";
   static const Oid sel_fb_types[2] = { OID_TEXT, OID_TEXT };
   /* Phase 7.2: curation manifest + full training scan. */
-  static const Oid ins_cur_types[4] =
-    { OID_TEXT, OID_TEXT, OID_INT8, OID_TEXT };
+  static const Oid ins_cur_types[5] =
+    { OID_TEXT, OID_TEXT, OID_INT8, OID_TEXT, OID_TEXT };
   static const char ins_cur_sql[] =
-    "INSERT INTO curated_datasets (params, dataset_hash, rows, stats)"
-    " VALUES ($1::jsonb, $2, $3, $4::jsonb) RETURNING id";
+    "INSERT INTO curated_datasets (params, dataset_hash, rows,"
+    " selection, stats)"
+    " VALUES ($1::jsonb, $2, $3, $4::jsonb, $5::jsonb) RETURNING id";
   static const char scan_tr_sql[] =
     "SELECT id, source_url, content, checksum FROM training_data"
     " ORDER BY id";
@@ -177,7 +178,7 @@ prepare_statements (void)
                       ins_model_types);
   res[9] = PQprepare (pg.conn, STMT_SEL_FEEDBACK, sel_fb_sql, 2,
                       sel_fb_types);
-  res[10] = PQprepare (pg.conn, STMT_INS_CURATED, ins_cur_sql, 4,
+  res[10] = PQprepare (pg.conn, STMT_INS_CURATED, ins_cur_sql, 5,
                        ins_cur_types);
   res[11] = PQprepare (pg.conn, STMT_SCAN_TRAINING, scan_tr_sql, 0,
                        NULL);
@@ -594,8 +595,8 @@ static const struct sel_col sel_models[] =
 static const struct sel_col sel_curated[] =
   {
     { "id", SEL_NUM }, { "dataset_hash", SEL_TEXT }, { "rows", SEL_NUM },
-    { "params", SEL_TEXT }, { "stats", SEL_TEXT },
-    { "created_at", SEL_TEXT }, { NULL, 0 }
+    { "params", SEL_TEXT }, { "selection", SEL_TEXT },
+    { "stats", SEL_TEXT }, { "created_at", SEL_TEXT }, { NULL, 0 }
   };
 
 /* Append S to OUT as a JSON string (with quotes, escaped). */
@@ -876,16 +877,17 @@ enum dbt_storage_status
 pg_insert_curated (const struct dbt_row_curated *row, long long *id)
 {
   char rows_buf[32];
-  const char *values[4];
-  const int lengths[4] = { 0, 0, 0, 0 };
+  const char *values[5];
+  const int lengths[5] = { 0, 0, 0, 0, 0 };
 
   values[0] = row->params;
   values[1] = row->dataset_hash;
   snprintf (rows_buf, sizeof rows_buf, "%lld", row->rows);
   values[2] = rows_buf;
-  values[3] = row->stats;
+  values[3] = row->selection;
+  values[4] = row->stats;
 
-  return exec_prepared_id (STMT_INS_CURATED, values, lengths, 4, id);
+  return exec_prepared_id (STMT_INS_CURATED, values, lengths, 5, id);
 }
 
 enum dbt_storage_status

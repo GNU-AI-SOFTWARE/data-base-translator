@@ -132,5 +132,6 @@ CREATE TABLE IF NOT EXISTS curated_datasets (
     params        JSONB NOT NULL,          -- curation parameters
     dataset_hash  CHAR(64) NOT NULL,       -- SHA-256 of the selection
     rows          BIGINT NOT NULL,         -- selected row count
+    selection     JSONB NOT NULL,          -- selected training_data ids (phase 7.3 trainer input)
     stats         JSONB NOT NULL           -- dropped_quality/dup/balance
 );
