@@ -177,6 +177,19 @@ dbt_schema_ddl (void)
     "    fingerprint CHAR(64),                     -- NULL if invalid key\n"
     "    origin      TEXT,                         -- origin address\n"
     "    refused_at  TIMESTAMPTZ NOT NULL DEFAULT now()\n"
+    ");\n"
+    "\n"
+    "-- Curated training datasets (phase 7.2): one manifest row per curation\n"
+    "-- pass over training_data.  dataset_hash is the SHA-256 of the selected\n"
+    "-- (id, checksum) list in id order, so the same inputs + same parameters\n"
+    "-- always produce the same hash (reproducible dataset).\n"
+    "CREATE TABLE IF NOT EXISTS curated_datasets (\n"
+    "    id            BIGSERIAL PRIMARY KEY,\n"
+    "    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),\n"
+    "    params        JSONB NOT NULL,          -- curation parameters\n"
+    "    dataset_hash  CHAR(64) NOT NULL,       -- SHA-256 of the selection\n"
+    "    rows          BIGINT NOT NULL,         -- selected row count\n"
+    "    stats         JSONB NOT NULL           -- dropped_quality/dup/balance\n"
     ");\n";
 }
 
@@ -412,6 +425,35 @@ dbt_insert_training_data (const struct dbt_row_training *row,
   else if (st == DBT_ST_INVALID)
     dbt_state.counters.invalid++;
   return st;
+}
+
+enum dbt_storage_status
+dbt_insert_curated (const struct dbt_row_curated *row, long long *id)
+{
+  enum dbt_storage_status st;
+
+#ifdef HAVE_LIBPQ
+  st = pg_insert_curated (row, id);
+#else
+  (void) row;
+  (void) id;
+  st = unavailable ();
+#endif
+  if (st == DBT_ST_INVALID)
+    dbt_state.counters.invalid++;
+  return st;
+}
+
+enum dbt_storage_status
+dbt_scan_training (dbt_scan_cb cb, void *ctx)
+{
+#ifdef HAVE_LIBPQ
+  return pg_scan_training (cb, ctx);
+#else
+  (void) cb;
+  (void) ctx;
+  return unavailable ();
+#endif
 }
 
 /* ---------------------------------------------------------------------

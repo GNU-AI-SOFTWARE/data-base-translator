@@ -40,6 +40,7 @@ enum dbt_kind
     DBT_REQ_INSERT,        /* {"table": ..., "row": {...}} */
     DBT_REQ_STATUS,        /* {"status": true} */
     DBT_REQ_SELECT,        /* {"select": ..., "where": {...}, "limit": n} */
+    DBT_REQ_CURATE,        /* {"command": "curate", ...} — phase 7.2 */
   };
 
 /* --- Tables addressable in phase 1 ---------------------------------- */
@@ -54,6 +55,7 @@ enum dbt_table
     DBT_TABLE_AGGREGATOR_STATE, /* phase A4: learned weights */
     DBT_TABLE_FEEDBACK,      /* phase B4: /good /bad on answers */
     DBT_TABLE_MODELS,        /* phase B4: versioned .nn models */
+    DBT_TABLE_CURATED,       /* phase 7.2: curated dataset manifests */
   };
 
 /* --- Machine readable reasons of the "invalid" response -------------- */
@@ -145,6 +147,14 @@ struct dbt_row_model
     const char *payload;              /* required: serialized .nn */
   };
 
+struct dbt_row_curated            /* phase 7.2: written by curate only */
+  {
+    const char *params;               /* JSON object, required */
+    const char *dataset_hash;         /* 64 lowercase hex, required */
+    long long   rows;                 /* selected row count, >= 0 */
+    const char *stats;                /* JSON object, required */
+  };
+
 struct dbt_request
   {
     enum dbt_kind   kind;
@@ -163,6 +173,7 @@ struct dbt_request
         struct dbt_row_aggregator aggregator;
         struct dbt_row_feedback   feedback;
         struct dbt_row_model      model;
+        struct dbt_row_curated    curated;
       } row;
     /* When kind is DBT_REQ_SELECT: an optional single-column equality
      * filter.  Both strings reference the parse arena; the column is
@@ -173,6 +184,19 @@ struct dbt_request
     bool             sel_has_limit;
     long             sel_limit;
     bool             sel_order_desc;   /* "order": "id DESC" (A3 ext.) */
+    /* DBT_REQ_CURATE (phase 7.2): all optional, defaults applied by
+     * the parser: min_len 16, max_len 65536, max_per_source 0
+     * (unlimited), round 4 significant digits for the semantic
+     * checksum. */
+    const char      *command;          /* always "curate" when set */
+    bool             cur_has_min_len;
+    long             cur_min_len;
+    bool             cur_has_max_len;
+    long             cur_max_len;
+    bool             cur_has_max_per_source;
+    long             cur_max_per_source;
+    bool             cur_has_round;
+    long             cur_round;
   };
 
 /* Parse one complete instruction line (without its newline).
@@ -197,6 +221,11 @@ size_t dbt_response_invalid (char *buf, size_t cap,
 size_t dbt_response_empty (char *buf, size_t cap);
 /* {"count": N, "rows": [ ... ]} — ROWS_JSON is a pre-rendered array
  * body (possibly empty) built by the storage layer. */
+/* {"command": "curate", ...} result (phase 7.2). */
+size_t dbt_response_curate (char *buf, size_t cap, long long dataset_id,
+                            const char *dataset_hash, long total, long kept,
+                            long dropped_quality, long dropped_dup,
+                            long dropped_balance);
 size_t dbt_response_select (char *buf, size_t cap,
                             const char *rows_json, long count);
 

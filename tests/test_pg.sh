@@ -164,6 +164,50 @@ printf '%s' "$OUT" | grep -q '{"duplicate": 1}' \
 N=$($Q "select count(*) from feedback where prompt = 'q1'" 2>/dev/null)
 [ "$N" = "1" ] || fail "doublons = 0 au second passage: feedback holds $N rows, want 1"
 
+# --- 6. Phase 7.2: curation pass over training_data --------------------
+# Two good rows (one semantic duplicate of the other), one junk row,
+# all under distinct checksums.  curate must keep the first of the
+# semantic pair, drop the junk, and persist a manifest whose hash is
+# reproducible across two passes with the same parameters.
+C3=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+C4=dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+C5=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+IN="{\"table\": \"training_data\", \"row\": {\"source_url\": \"autolearn://run-1\", \"content\": \"{\\\"input\\\": [0.10001, 0.2], \\\"output\\\": [0.50001, 0.6]}\", \"checksum\": \"$C3\"}}
+{\"table\": \"training_data\", \"row\": {\"source_url\": \"conversation://run-2\", \"content\": \"{\\\"input\\\": [0.10002, 0.2], \\\"output\\\": [0.50002, 0.6]}\", \"checksum\": \"$C4\"}}
+{\"table\": \"training_data\", \"row\": {\"source_url\": \"web://junk\", \"content\": \"xx\", \"checksum\": \"$C5\"}}"
+printf '%s\n' "$IN" | "$BINARY" --conninfo "$CONNINFO" >/dev/null 2>&1
+
+OUT=$(printf '%s\n' '{"command": "curate", "min_len": 16, "round": 4}' \
+    | "$BINARY" --conninfo "$CONNINFO" 2>/dev/null)
+printf '%s' "$OUT" | grep -q '"command": "curate"' \
+    || fail "curate must answer a curate response: $OUT"
+printf '%s' "$OUT" | grep -q '"kept": 1' \
+    || fail "curate must keep 1 row (only the first of the semantic pair survives): $OUT"
+H1=$(printf '%s' "$OUT" | sed -n 's/.*"dataset_hash": "\([0-9a-f]*\)".*/\1/p')
+[ ${#H1} = 64 ] || fail "dataset_hash must be 64 hex chars: $OUT"
+printf '%s' "$OUT" | grep -q '"dropped_dup": 1' \
+    || fail "the semantic duplicate must be dropped: $OUT"
+printf '%s' "$OUT" | grep -q '"dropped_quality": 3' \
+    || fail "the junk rows must be dropped by quality filters: $OUT"
+
+# the manifest is persisted and selectable
+N=$($Q "select count(*) from curated_datasets" 2>/dev/null)
+[ "$N" = "1" ] || fail "curated_datasets must hold the manifest (got '$N')"
+N=$($Q "select dataset_hash from curated_datasets" 2>/dev/null)
+[ "$N" = "$H1" ] || fail "the manifest hash must match the response ($N vs $H1)"
+
+# reproducible: same table + same params -> same hash
+OUT2=$(printf '%s\n' '{"command": "curate", "min_len": 16, "round": 4}' \
+    | "$BINARY" --conninfo "$CONNINFO" 2>/dev/null)
+H2=$(printf '%s' "$OUT2" | sed -n 's/.*"dataset_hash": "\([0-9a-f]*\)".*/\1/p')
+[ "$H1" = "$H2" ] || fail "dataset hash must be reproducible ($H1 vs $H2)"
+
+# a select on curated_datasets goes through the whitelisted read half
+OUT=$(printf '%s\n' '{"select": "curated_datasets", "limit": 4}' \
+    | "$BINARY" --conninfo "$CONNINFO" 2>/dev/null)
+printf '%s' "$OUT" | grep -q '"count": 2' \
+    || fail "select curated_datasets must list both manifests: $OUT"
+
 if [ "$FAIL" = 0 ]; then
     say "test_pg: OK"
     exit 0

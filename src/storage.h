@@ -22,6 +22,7 @@
 #include <stdbool.h>
 
 #include "contract.h"
+#include "curate.h"
 
 enum dbt_storage_status
   {
@@ -72,6 +73,14 @@ enum dbt_storage_status dbt_insert_model (
 enum dbt_storage_status dbt_insert_training_data (
                                 const struct dbt_row_training *row,
                                 long long *id);
+/* Phase 7.2: manifest of one curation pass (written by curate only). */
+enum dbt_storage_status dbt_insert_curated (
+                                const struct dbt_row_curated *row,
+                                long long *id);
+/* Phase 7.2: full scan of training_data in id order; the row pointers
+ * are valid only during the callback. */
+typedef void (*dbt_scan_cb) (const struct dbt_scan_row *row, void *ctx);
+enum dbt_storage_status dbt_scan_training (dbt_scan_cb cb, void *ctx);
 
 /* Read half (phase A3): one whitelisted table, one optional
  * single-column equality filter, one row cap.  The rows are rendered

@@ -121,3 +121,16 @@ CREATE TABLE IF NOT EXISTS auth_failures (
     origin      TEXT,                         -- origin address
     refused_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Curated training datasets (phase 7.2): one manifest row per curation
+-- pass over training_data.  dataset_hash is the SHA-256 of the selected
+-- (id, checksum) list in id order, so the same inputs + same parameters
+-- always produce the same hash (reproducible dataset).
+CREATE TABLE IF NOT EXISTS curated_datasets (
+    id            BIGSERIAL PRIMARY KEY,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    params        JSONB NOT NULL,          -- curation parameters
+    dataset_hash  CHAR(64) NOT NULL,       -- SHA-256 of the selection
+    rows          BIGINT NOT NULL,         -- selected row count
+    stats         JSONB NOT NULL           -- dropped_quality/dup/balance
+);

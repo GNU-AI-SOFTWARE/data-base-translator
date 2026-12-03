@@ -23,7 +23,10 @@
 #include <string.h>
 
 #include "contract.h"
+#include "curate.h"
 #include "storage.h"
+
+#include <stdlib.h>
 
 /* The response slot and the parse arena, allocated once.  A select
  * renders its rows into ops_rows first, then the slot wraps them. */
@@ -106,6 +109,131 @@ ops_shutdown (void)
   dbt_storage_shutdown ();
 }
 
+/* --- Phase 7.2: curation pass over training_data ----------------------
+ * Scan all rows (id order), apply quality filters, semantic dedup and
+ * source balancing, then persist the manifest in curated_datasets. */
+
+struct scan_ctx
+  {
+    struct dbt_scan_row *rows;
+    size_t n, cap;
+    char *arena;                /* owns the string copies */
+    size_t arena_used, arena_cap;
+  };
+
+static char *
+arena_copy (struct scan_ctx *c, const char *s)
+{
+  size_t n = strlen (s) + 1;
+
+  if (c->arena_used + n > c->arena_cap)
+    {
+      size_t ncap = c->arena_cap ? c->arena_cap * 2 : 65536;
+      while (ncap < c->arena_used + n)
+        ncap *= 2;
+      char *na = realloc (c->arena, ncap);
+      if (!na)
+        return NULL;
+      c->arena = na;
+      c->arena_cap = ncap;
+    }
+  char *p = c->arena + c->arena_used;
+
+  memcpy (p, s, n);
+  c->arena_used += n;
+  return p;
+}
+
+static void
+scan_cb (const struct dbt_scan_row *row, void *ctx)
+{
+  struct scan_ctx *c = ctx;
+
+  if (c->n == c->cap)
+    {
+      size_t ncap = c->cap ? c->cap * 2 : 256;
+      struct dbt_scan_row *nr = realloc (c->rows, ncap * sizeof *nr);
+
+      if (!nr)
+        return;
+      c->rows = nr;
+      c->cap = ncap;
+    }
+  struct dbt_scan_row *r = &c->rows[c->n];
+
+  r->id = row->id;
+  r->source_url = arena_copy (c, row->source_url);
+  r->content = arena_copy (c, row->content);
+  r->checksum = arena_copy (c, row->checksum);
+  if (r->source_url && r->content && r->checksum)
+    c->n++;
+}
+
+static int
+ops_do_curate (const struct dbt_request *req)
+{
+  struct scan_ctx ctx = { 0 };
+  struct dbt_curate_params p;
+  struct dbt_curate_result res;
+  struct dbt_row_curated row;
+  char params_json[256];
+  char stats_json[256];
+  long long id = 0;
+  enum dbt_storage_status st;
+
+  p.min_len = req->cur_min_len;
+  p.max_len = req->cur_max_len;
+  p.max_per_source = req->cur_max_per_source;
+  p.round = req->cur_round;
+
+  st = dbt_scan_training (scan_cb, &ctx);
+  if (st != DBT_ST_OK)
+    {
+      free (ctx.rows);
+      free (ctx.arena);
+      errno = EIO;
+      return -1;
+    }
+  dbt_curate (ctx.rows, ctx.n, &p, &res);
+
+  snprintf (params_json, sizeof params_json,
+            "{\"min_len\": %ld, \"max_len\": %ld,"
+            " \"max_per_source\": %ld, \"round\": %ld}",
+            p.min_len, p.max_len, p.max_per_source, p.round);
+  snprintf (stats_json, sizeof stats_json,
+            "{\"total\": %ld, \"kept\": %ld, \"dropped_quality\": %ld,"
+            " \"dropped_dup\": %ld, \"dropped_balance\": %ld}",
+            res.total, res.kept, res.dropped_quality, res.dropped_dup,
+            res.dropped_balance);
+  row.params = params_json;
+  row.dataset_hash = res.dataset_hash;
+  row.rows = res.kept;
+  row.stats = stats_json;
+  st = dbt_insert_curated (&row, &id);
+
+  set_response (dbt_response_curate (ops_slot, sizeof ops_slot,
+                                     st == DBT_ST_OK ? id : 0,
+                                     res.dataset_hash, res.total, res.kept,
+                                     res.dropped_quality, res.dropped_dup,
+                                     res.dropped_balance));
+  free (res.ids);
+  free (res.checksums);
+  free (ctx.rows);
+  free (ctx.arena);
+  if (st == DBT_ST_TRANSPORT)
+    {
+      errno = EIO;
+      return -1;
+    }
+  if (st == DBT_ST_INVALID)
+    {
+      dbt_storage_note_invalid ();
+      set_response (dbt_response_invalid (ops_slot, sizeof ops_slot,
+                                           DBT_INVALID_FIELD, "curate"));
+    }
+  return 0;
+}
+
 int
 ops_process_line (const char *line, size_t len)
 {
@@ -169,6 +297,9 @@ ops_process_line (const char *line, size_t len)
           }
         return 0;
       }
+
+    case DBT_REQ_CURATE:
+      return ops_do_curate (&req);
 
     case DBT_REQ_INSERT:
       break;

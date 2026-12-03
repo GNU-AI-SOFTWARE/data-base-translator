@@ -1197,6 +1197,7 @@ dbt_parse (const char *line, size_t len,
   struct field fields[DBT_MAX_FIELDS];
   int nfields = 0;
   const char *table_name = NULL;
+  const char *command = NULL;
   bool have_row = false;
   bool have_status = false;
   bool have_select = false;
@@ -1302,6 +1303,66 @@ dbt_parse (const char *line, size_t len,
               return;
             }
           have_select = true;
+        }
+      else if (strncmp (key, "command", 8) == 0)
+        {
+          /* Phase 7.2: {"command": "curate", ...}.  Only "curate" is
+           * defined; anything else is a contract violation. */
+          size_t l = 0;
+
+          command = parse_string (&sc, &l);
+          if (command == NULL)
+            {
+              req->invalid = DBT_INVALID_JSON;
+              return;
+            }
+          if (l != 6 || memcmp (command, "curate", 6) != 0)
+            {
+              req->invalid = DBT_INVALID_VALUE;
+              strcpy (req->invalid_detail, "command");
+              return;
+            }
+          req->command = command;
+        }
+      else if (strncmp (key, "min_len", 8) == 0
+               || strncmp (key, "max_len", 8) == 0
+               || strncmp (key, "max_per_source", 15) == 0
+               || strncmp (key, "round", 6) == 0)
+        {
+          /* Phase 7.2 curation parameters: one non-negative integer
+           * each, stored raw and validated at dispatch. */
+          size_t v0, v1;
+          char numbuf[24];
+          long v;
+
+          if (skip_value (&sc, &v0, &v1) < 0)
+            {
+              req->invalid = DBT_INVALID_JSON;
+              return;
+            }
+          if (v1 - v0 >= sizeof numbuf)
+            {
+              req->invalid = DBT_INVALID_TYPE;
+              set_detail (req, key);
+              return;
+            }
+          memcpy (numbuf, sc.s + v0, v1 - v0);
+          numbuf[v1 - v0] = '\0';
+          v = atol (numbuf);
+          if (v < 0)
+            {
+              req->invalid = DBT_INVALID_VALUE;
+              set_detail (req, key);
+              return;
+            }
+          if (strncmp (key, "min_len", 8) == 0)
+            { req->cur_min_len = v; req->cur_has_min_len = true; }
+          else if (strncmp (key, "max_len", 8) == 0)
+            { req->cur_max_len = v; req->cur_has_max_len = true; }
+          else if (strncmp (key, "max_per_source", 15) == 0)
+            { req->cur_max_per_source = v; req->cur_has_max_per_source = true; }
+          else
+            { req->cur_round = v; req->cur_has_round = true; }
         }
       else if (strncmp (key, "where", 6) == 0)
         {
@@ -1457,6 +1518,36 @@ dbt_parse (const char *line, size_t len,
       return;
     }
 
+  if (command != NULL)
+    {
+      /* {"command": "curate"} is exclusive: no table/row/status/
+       * select may ride along. */
+      if (have_row || have_status || have_select || table_name != NULL)
+        {
+          req->invalid = DBT_INVALID_KEY;
+          strcpy (req->invalid_detail, "command");
+          return;
+        }
+      if (!req->cur_has_min_len)
+        req->cur_min_len = 16;
+      if (!req->cur_has_max_len)
+        req->cur_max_len = 65536;
+      if (!req->cur_has_max_per_source)
+        req->cur_max_per_source = 0;         /* unlimited */
+      if (!req->cur_has_round)
+        req->cur_round = 4;
+      if (req->cur_min_len > req->cur_max_len
+          || req->cur_round > 9)
+        {
+          req->invalid = DBT_INVALID_VALUE;
+          strcpy (req->invalid_detail,
+                  req->cur_min_len > req->cur_max_len ? "max_len" : "round");
+          return;
+        }
+      req->kind = DBT_REQ_CURATE;
+      return;
+    }
+
   if (have_status)
     {
       if (table_name != NULL || have_row)
@@ -1489,6 +1580,8 @@ dbt_parse (const char *line, size_t len,
         { "id", "rating", "source_url", NULL };
       static const char *const cols_models[] =
         { "id", "name", "version", NULL };
+      static const char *const cols_curated[] =
+        { "id", "dataset_hash", NULL };
       const char *const *cols = NULL;
 
       if (have_row)
@@ -1536,6 +1629,11 @@ dbt_parse (const char *line, size_t len,
         {
           req->table = DBT_TABLE_MODELS;
           cols = cols_models;
+        }
+      else if (strcmp (table_name, "curated_datasets") == 0)
+        {
+          req->table = DBT_TABLE_CURATED;
+          cols = cols_curated;
         }
       else
         {
@@ -1677,6 +1775,23 @@ dbt_response_select (char *buf, size_t cap,
 {
   int n = snprintf (buf, cap, "{\"count\": %ld, \"rows\": [%s]}",
                     count, rows_json != NULL ? rows_json : "");
+
+  return n < 0 || (size_t) n >= cap ? 0 : (size_t) n;
+}
+
+size_t
+dbt_response_curate (char *buf, size_t cap, long long dataset_id,
+                     const char *dataset_hash, long total, long kept,
+                     long dropped_quality, long dropped_dup,
+                     long dropped_balance)
+{
+  int n = snprintf (buf, cap,
+                    "{\"command\": \"curate\", \"dataset_id\": %lld,"
+                    " \"dataset_hash\": \"%s\", \"total\": %ld,"
+                    " \"kept\": %ld, \"dropped_quality\": %ld,"
+                    " \"dropped_dup\": %ld, \"dropped_balance\": %ld}",
+                    dataset_id, dataset_hash, total, kept, dropped_quality,
+                    dropped_dup, dropped_balance);
 
   return n < 0 || (size_t) n >= cap ? 0 : (size_t) n;
 }

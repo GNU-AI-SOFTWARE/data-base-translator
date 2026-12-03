@@ -48,6 +48,10 @@ enum dbt_storage_status pg_insert_feedback (
 enum dbt_storage_status pg_insert_model (
                                const struct dbt_row_model *row,
                                          long long *id);
+enum dbt_storage_status pg_insert_curated (
+                               const struct dbt_row_curated *row,
+                                         long long *id);
+enum dbt_storage_status pg_scan_training (dbt_scan_cb cb, void *ctx);
 enum dbt_storage_status pg_select (enum dbt_table table,
                                    const char *where_col,
                                    const char *where_val,

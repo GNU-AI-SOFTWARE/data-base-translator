@@ -12,12 +12,15 @@
 AM_CPPFLAGS = -I$(top_srcdir)/src
 AM_CFLAGS = $(C23_CFLAGS) -Wall -Wextra
 
-TESTS = test_contract test_cli.sh test_protocol.sh test_pg.sh test_security.sh
-check_PROGRAMS = test_contract
+TESTS = test_contract test_curate test_cli.sh test_protocol.sh test_pg.sh test_security.sh
+check_PROGRAMS = test_contract test_curate
 
 test_contract_SOURCES = test_contract.c
 test_contract_CPPFLAGS = $(AM_CPPFLAGS) \
     -DDBT_SCHEMA_SQL_PATH='"$(top_srcdir)/schema.sql"'
-test_contract_LDADD = $(top_builddir)/src/libdbtcore.a $(LIBPQ_LIBS)
+test_contract_LDADD = $(top_builddir)/src/libdbtcore.a $(LIBPQ_LIBS) -lm
+test_curate_SOURCES = test_curate.c
+test_curate_CPPFLAGS = $(AM_CPPFLAGS)
+test_curate_LDADD = $(top_builddir)/src/libdbtcore.a -lm
 
 EXTRA_DIST = test_cli.sh test_protocol.sh test_pg.sh

@@ -60,6 +60,8 @@ static struct
 #define STMT_INS_MODEL      "dbt_ins_models"
 #define STMT_SEL_CHECKSUM   "dbt_sel_checksum"
 #define STMT_SEL_FEEDBACK   "dbt_sel_feedback"
+#define STMT_INS_CURATED    "dbt_ins_curated"     /* phase 7.2 */
+#define STMT_SCAN_TRAINING  "dbt_scan_training"   /* phase 7.2 */
 
 /* PostgreSQL type OIDs, so the server never has to infer: the
  * contract decides the types, not the values of the day. */
@@ -142,8 +144,17 @@ prepare_statements (void)
   static const char sel_fb_sql[] =
     "SELECT id FROM feedback WHERE prompt = $1 AND response = $2";
   static const Oid sel_fb_types[2] = { OID_TEXT, OID_TEXT };
+  /* Phase 7.2: curation manifest + full training scan. */
+  static const Oid ins_cur_types[4] =
+    { OID_TEXT, OID_TEXT, OID_INT8, OID_TEXT };
+  static const char ins_cur_sql[] =
+    "INSERT INTO curated_datasets (params, dataset_hash, rows, stats)"
+    " VALUES ($1::jsonb, $2, $3, $4::jsonb) RETURNING id";
+  static const char scan_tr_sql[] =
+    "SELECT id, source_url, content, checksum FROM training_data"
+    " ORDER BY id";
 
-  PGresult *res[10];
+  PGresult *res[12];
   bool ok = true;
 
   res[0] = PQprepare (pg.conn, STMT_INS_RUNS, ins_runs_sql, 3,
@@ -166,8 +177,12 @@ prepare_statements (void)
                       ins_model_types);
   res[9] = PQprepare (pg.conn, STMT_SEL_FEEDBACK, sel_fb_sql, 2,
                       sel_fb_types);
+  res[10] = PQprepare (pg.conn, STMT_INS_CURATED, ins_cur_sql, 4,
+                       ins_cur_types);
+  res[11] = PQprepare (pg.conn, STMT_SCAN_TRAINING, scan_tr_sql, 0,
+                       NULL);
 
-  for (int i = 0; i < 10; i++)
+  for (int i = 0; i < 12; i++)
     {
       if (res[i] == NULL || PQresultStatus (res[i]) != PGRES_COMMAND_OK)
         ok = false;
@@ -576,6 +591,12 @@ static const struct sel_col sel_models[] =
     { "id", SEL_NUM }, { "name", SEL_TEXT }, { "version", SEL_NUM },
     { "payload", SEL_TEXT }, { "created_at", SEL_TEXT }, { NULL, 0 }
   };
+static const struct sel_col sel_curated[] =
+  {
+    { "id", SEL_NUM }, { "dataset_hash", SEL_TEXT }, { "rows", SEL_NUM },
+    { "params", SEL_TEXT }, { "stats", SEL_TEXT },
+    { "created_at", SEL_TEXT }, { NULL, 0 }
+  };
 
 /* Append S to OUT as a JSON string (with quotes, escaped). */
 static size_t
@@ -627,7 +648,8 @@ pg_select (enum dbt_table table, const char *where_col,
 {
   static const char *const tbl_name[] =
     { "", "runs", "run_instances", "training_data", "incidents",
-      "ingest_jobs", "aggregator_state", "feedback", "models" };
+      "ingest_jobs", "aggregator_state", "feedback", "models",
+      "curated_datasets" };
   const struct sel_col *cols;
   char sql[512];
   char limit_buf[24];
@@ -638,7 +660,7 @@ pg_select (enum dbt_table table, const char *where_col,
   size_t len = 0;
   long n;
 
-  if (table <= DBT_TABLE_NONE || table > DBT_TABLE_MODELS)
+  if (table <= DBT_TABLE_NONE || table > DBT_TABLE_CURATED)
     return DBT_ST_INVALID;
 
   switch (table)
@@ -650,6 +672,7 @@ pg_select (enum dbt_table table, const char *where_col,
     case DBT_TABLE_AGGREGATOR_STATE: cols = sel_agg; break;
     case DBT_TABLE_FEEDBACK:      cols = sel_feedback; break;
     case DBT_TABLE_MODELS:        cols = sel_models; break;
+    case DBT_TABLE_CURATED:       cols = sel_curated; break;
     default:                      cols = sel_training; break;
     }
 
@@ -847,4 +870,51 @@ int
 pg_server_version (void)
 {
   return pg.conn != NULL ? PQserverVersion (pg.conn) : 0;
+}
+
+enum dbt_storage_status
+pg_insert_curated (const struct dbt_row_curated *row, long long *id)
+{
+  char rows_buf[32];
+  const char *values[4];
+  const int lengths[4] = { 0, 0, 0, 0 };
+
+  values[0] = row->params;
+  values[1] = row->dataset_hash;
+  snprintf (rows_buf, sizeof rows_buf, "%lld", row->rows);
+  values[2] = rows_buf;
+  values[3] = row->stats;
+
+  return exec_prepared_id (STMT_INS_CURATED, values, lengths, 4, id);
+}
+
+enum dbt_storage_status
+pg_scan_training (dbt_scan_cb cb, void *ctx)
+{
+  PGresult *res;
+  int n;
+
+  if (!pg.conn)
+    return DBT_ST_TRANSPORT;
+  res = PQexecPrepared (pg.conn, STMT_SCAN_TRAINING, 0, NULL, NULL,
+                        NULL, 0);
+  if (!res || PQresultStatus (res) != PGRES_TUPLES_OK)
+    {
+      if (res)
+        PQclear (res);
+      return DBT_ST_TRANSPORT;
+    }
+  n = PQntuples (res);
+  for (int i = 0; i < n; i++)
+    {
+      struct dbt_scan_row row;
+
+      row.id = strtoll (PQgetvalue (res, i, 0), NULL, 10);
+      row.source_url = PQgetvalue (res, i, 1);
+      row.content = PQgetvalue (res, i, 2);
+      row.checksum = PQgetvalue (res, i, 3);
+      cb (&row, ctx);
+    }
+  PQclear (res);
+  return DBT_ST_OK;
 }

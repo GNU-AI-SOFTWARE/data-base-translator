@@ -484,6 +484,60 @@ test_schema_in_sync (void)
  *  Run
  * ------------------------------------------------------------------- */
 
+static void
+test_curate (void)
+{
+  /* Phase 7.2: {"command": "curate"} with defaults. */
+  parse ("{\"command\": \"curate\"}");
+  CHECK (req.kind == DBT_REQ_CURATE);
+  CHECK (req.cur_min_len == 16);
+  CHECK (req.cur_max_len == 65536);
+  CHECK (req.cur_max_per_source == 0);
+  CHECK (req.cur_round == 4);
+
+  parse ("{\"command\": \"curate\", \"min_len\": 32,"
+         " \"max_len\": 4096, \"max_per_source\": 100, \"round\": 6}");
+  CHECK (req.kind == DBT_REQ_CURATE);
+  CHECK (req.cur_min_len == 32);
+  CHECK (req.cur_max_len == 4096);
+  CHECK (req.cur_max_per_source == 100);
+  CHECK (req.cur_round == 6);
+
+  /* unknown command refused */
+  parse ("{\"command\": \"drop\"}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_VALUE);
+  CHECK_STR (req.invalid_detail, "command");
+
+  /* curate is exclusive: no table/row/select may ride along */
+  parse ("{\"command\": \"curate\", \"table\": \"runs\", \"row\": {}}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_KEY);
+  parse ("{\"command\": \"curate\", \"select\": \"runs\"}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+
+  /* range validation */
+  parse ("{\"command\": \"curate\", \"min_len\": 100, \"max_len\": 10}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_VALUE);
+  CHECK_STR (req.invalid_detail, "max_len");
+  parse ("{\"command\": \"curate\", \"round\": 12}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK_STR (req.invalid_detail, "round");
+  parse ("{\"command\": \"curate\", \"min_len\": -1}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_VALUE);
+
+  /* curated_datasets is selectable, not insertable */
+  parse ("{\"select\": \"curated_datasets\", \"limit\": 8}");
+  CHECK (req.kind == DBT_REQ_SELECT);
+  CHECK (req.table == DBT_TABLE_CURATED);
+  parse ("{\"select\": \"curated_datasets\", \"where\": {\"dataset_hash\": \"abc\"}}");
+  CHECK (req.kind == DBT_REQ_SELECT);
+  parse ("{\"table\": \"curated_datasets\", \"row\": {}}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+}
+
 int
 main (void)
 {
@@ -501,6 +555,7 @@ main (void)
   test_missing_and_mistyped_fields ();
   test_checksum_rules ();
   test_responses ();
+  test_curate ();
   test_schema_in_sync ();
 
   printf ("test_contract: %d checks, %d failures\n",

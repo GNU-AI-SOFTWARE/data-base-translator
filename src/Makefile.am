@@ -12,6 +12,8 @@ noinst_LIBRARIES = libdbtcore.a
 
 libdbtcore_a_SOURCES = \
     contract.c \
+    curate.c \
+    sha256.c \
     storage.c \
     ops.c
 
@@ -20,7 +22,9 @@ libdbtcore_a_SOURCES = \
 # `make distcheck` compile from the released tarball.
 noinst_HEADERS = \
     contract.h \
+    curate.h \
     ops.h \
+    sha256.h \
     storage.h \
     storage_pg.h
 
@@ -47,14 +51,14 @@ bin_PROGRAMS += db-translator-repl
 
 db_translator_SOURCES = trivfs-hooks.c main-hurd.c
 db_translator_CPPFLAGS = $(AM_CPPFLAGS) -DON_HURD $(LIBPQ_CFLAGS)
-db_translator_LDADD = libdbtcore.a -ltrivfs -lfshelp -lports \
+db_translator_LDADD = libdbtcore.a -ltrivfs -lfshelp -lports -lm \
                       -lshouldbeinlibc $(LIBPQ_LIBS)
 
 db_translator_repl_SOURCES = main.c
 db_translator_repl_CPPFLAGS = $(AM_CPPFLAGS) $(LIBPQ_CFLAGS)
-db_translator_repl_LDADD = libdbtcore.a $(LIBPQ_LIBS)
+db_translator_repl_LDADD = libdbtcore.a $(LIBPQ_LIBS) -lm
 else
 db_translator_SOURCES = main.c
 db_translator_CPPFLAGS = $(AM_CPPFLAGS) $(LIBPQ_CFLAGS)
-db_translator_LDADD = libdbtcore.a $(LIBPQ_LIBS)
+db_translator_LDADD = libdbtcore.a $(LIBPQ_LIBS) -lm
 endif
