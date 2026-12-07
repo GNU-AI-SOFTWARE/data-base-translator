@@ -135,3 +135,21 @@ CREATE TABLE IF NOT EXISTS curated_datasets (
     selection     JSONB NOT NULL,          -- selected training_data ids (phase 7.3 trainer input)
     stats         JSONB NOT NULL           -- dropped_quality/dup/balance
 );
+
+-- Automatic evaluation runs (phase 7.4): one row per candidate model
+-- evaluated in shadow mode against the current production model.
+-- verdict = 'promote' only when all three criteria beat the baseline
+-- (lower held-out perplexity, higher QA score, A4 agreement >= baseline).
+CREATE TABLE IF NOT EXISTS eval_runs (
+    id            BIGSERIAL PRIMARY KEY,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    model_name    TEXT NOT NULL,            -- candidate model name
+    model_version INT NOT NULL,             -- candidate version in models
+    curated_id    BIGINT,                   -- curated dataset used, if any
+    ppl_heldout   DOUBLE PRECISION NOT NULL,-- exp(mean cross-entropy) on held-out
+    qa_score      DOUBLE PRECISION NOT NULL,-- fraction of QA pairs matched
+    a4_score      DOUBLE PRECISION NOT NULL,-- mean cosine agreement vs prod model
+    baseline_name TEXT,                     -- prod model the candidate ran against
+    baseline_version INT,
+    verdict       TEXT NOT NULL             -- 'promote' | 'hold'
+);
