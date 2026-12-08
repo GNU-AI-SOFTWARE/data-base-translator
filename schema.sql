@@ -153,3 +153,20 @@ CREATE TABLE IF NOT EXISTS eval_runs (
     baseline_version INT,
     verdict       TEXT NOT NULL             -- 'promote' | 'hold'
 );
+
+-- Fix proposals opened by the world-agent from incidents (phase 8.5).
+-- A proposal is NEVER merged automatically: it must be reviewed by a
+-- human (status approved + reviewer set) and the target repo tests
+-- must be green before merge-proposal.sh applies it.
+CREATE TABLE IF NOT EXISTS fix_proposals (
+    id            BIGSERIAL PRIMARY KEY,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    incident_kind TEXT NOT NULL,               -- crash | timeout | ...
+    incident_count INT NOT NULL,               -- incidents that triggered it
+    repo          TEXT NOT NULL,               -- target repository
+    description   TEXT NOT NULL,
+    patch_path    TEXT NOT NULL,               -- proposals/<id>.patch
+    status        TEXT NOT NULL DEFAULT 'proposed',  -- proposed|approved|rejected|merged
+    reviewer      TEXT,                        -- human reviewer (NULL until reviewed)
+    reviewed_at   TIMESTAMPTZ
+);

@@ -209,6 +209,23 @@ dbt_schema_ddl (void)
     "    baseline_name TEXT,                     -- prod model the candidate ran against\n"
     "    baseline_version INT,\n"
     "    verdict       TEXT NOT NULL             -- 'promote' | 'hold'\n"
+    ");\n"
+    "\n"
+    "-- Fix proposals opened by the world-agent from incidents (phase 8.5).\n"
+    "-- A proposal is NEVER merged automatically: it must be reviewed by a\n"
+    "-- human (status approved + reviewer set) and the target repo tests\n"
+    "-- must be green before merge-proposal.sh applies it.\n"
+    "CREATE TABLE IF NOT EXISTS fix_proposals (\n"
+    "    id            BIGSERIAL PRIMARY KEY,\n"
+    "    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),\n"
+    "    incident_kind TEXT NOT NULL,               -- crash | timeout | ...\n"
+    "    incident_count INT NOT NULL,               -- incidents that triggered it\n"
+    "    repo          TEXT NOT NULL,               -- target repository\n"
+    "    description   TEXT NOT NULL,\n"
+    "    patch_path    TEXT NOT NULL,               -- proposals/<id>.patch\n"
+    "    status        TEXT NOT NULL DEFAULT 'proposed',  -- proposed|approved|rejected|merged\n"
+    "    reviewer      TEXT,                        -- human reviewer (NULL until reviewed)\n"
+    "    reviewed_at   TIMESTAMPTZ\n"
     ");\n";
 }
 
