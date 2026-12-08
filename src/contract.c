@@ -656,11 +656,21 @@ bind_incidents (const struct field *fields, int nfields,
       strcpy (req->invalid_detail, "run_id");
       return -1;
     }
-  r->run_id = strtoll (rid->num, NULL, 10);
+  if (!span_to_integer (rid->num, &r->run_id))
+    {
+      req->invalid = DBT_INVALID_TYPE;
+      strcpy (req->invalid_detail, "run_id");
+      return -1;
+    }
   if (iid != NULL && iid->type == F_NUM)
     {
       r->has_instance_id = true;
-      r->instance_id = strtoll (iid->num, NULL, 10);
+      if (!span_to_integer (iid->num, &r->instance_id))
+        {
+          req->invalid = DBT_INVALID_TYPE;
+          strcpy (req->invalid_detail, "instance_id");
+          return -1;
+        }
     }
   else
     {
@@ -768,13 +778,15 @@ bind_aggregator (const struct field *fields, int nfields,
       strcpy (req->invalid_detail, "version");
       return -1;
     }
-  r->version = strtol (v->num, NULL, 10);
-  if (r->version < 1)
+  long long ver;
+
+  if (!span_to_integer (v->num, &ver) || ver < 1 || ver > 1000000000LL)
     {
       req->invalid = DBT_INVALID_VALUE;
       strcpy (req->invalid_detail, "version");
       return -1;
     }
+  r->version = (int) ver;
   for (int i = 0; i < nfields; i++)
     {
       const char *k = fields[i].key;
@@ -868,13 +880,15 @@ bind_model (const struct field *fields, int nfields,
       strcpy (req->invalid_detail, "version");
       return -1;
     }
-  r->version = strtol (v->num, NULL, 10);
-  if (r->version < 1)
+  long long ver;
+
+  if (!span_to_integer (v->num, &ver) || ver < 1 || ver > 1000000000LL)
     {
       req->invalid = DBT_INVALID_VALUE;
       strcpy (req->invalid_detail, "version");
       return -1;
     }
+  r->version = (int) ver;
   if (p == NULL || p->type != F_STR)
     {
       req->invalid = p == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
@@ -1434,13 +1448,9 @@ dbt_parse (const char *line, size_t len,
               req->invalid_detail[DBT_MAX_KEY] = '\0';
               return;
             }
-          req->sel_where_col = copy_raw (&sc, (size_t) (col - sc.s),
-                                         (size_t) (col - sc.s) + cl);
-          if (req->sel_where_col == NULL)
-            {
-              req->invalid = DBT_INVALID_TOOLONG;
-              return;
-            }
+          /* col is the decoded key, already NUL-terminated in the
+           * arena: use it directly (it does NOT point into sc.s). */
+          req->sel_where_col = col;
         }
       else if (strncmp (key, "limit", 6) == 0)
         {
@@ -1462,9 +1472,19 @@ dbt_parse (const char *line, size_t len,
               }
             memcpy (numbuf, sc.s + v0, v1 - v0);
             numbuf[v1 - v0] = '\0';
-            req->sel_limit = atol (numbuf);
-            if (req->sel_limit < 0)
-              req->sel_limit = 0;
+            if (!span_is_integer (numbuf))
+              {
+                req->invalid = DBT_INVALID_TYPE;
+                strcpy (req->invalid_detail, "limit");
+                return;
+              }
+            {
+              long long lv;
+
+              if (!span_to_integer (numbuf, &lv))
+                lv = 1000000000LL;   /* saturate: digits-only already */
+              req->sel_limit = lv > 1000000000LL ? 1000000000LL : (long) lv;
+            }
             req->sel_has_limit = true;
           }
         }
@@ -1750,15 +1770,78 @@ dbt_response_duplicate (char *buf, size_t cap, long long id)
   return n < 0 || (size_t) n >= cap ? 0 : (size_t) n;
 }
 
+/* Append one JSON-escaped string (without surrounding quotes) into
+ * buf at offset n, respecting cap.  Returns the new offset, or
+ * (size_t) -1 when it would not fit. */
+static size_t
+json_escape_into (char *buf, size_t cap, size_t n, const char *s)
+{
+  static const char hex[] = "0123456789abcdef";
+
+  for (; *s != '\0'; s++)
+    {
+      unsigned char c = (unsigned char) *s;
+      const char *rep = NULL;
+      char tmp[8];
+
+      switch (c)
+        {
+        case '"':  rep = "\\\""; break;
+        case '\\': rep = "\\\\"; break;
+        case '\b': rep = "\\b";  break;
+        case '\f': rep = "\\f";  break;
+        case '\n': rep = "\\n";  break;
+        case '\r': rep = "\\r";  break;
+        case '\t': rep = "\\t";  break;
+        default:
+          if (c < 0x20)
+            {
+              tmp[0] = '\\'; tmp[1] = 'u'; tmp[2] = '0'; tmp[3] = '0';
+              tmp[4] = hex[(c >> 4) & 0xF]; tmp[5] = hex[c & 0xF];
+              tmp[6] = '\0';
+              rep = tmp;
+            }
+          break;
+        }
+      if (rep == NULL)
+        {
+          if (n + 1 >= cap)
+            return (size_t) -1;
+          buf[n++] = (char) c;
+        }
+      else
+        {
+          size_t rl = strlen (rep);
+
+          if (n + rl >= cap)
+            return (size_t) -1;
+          memcpy (buf + n, rep, rl);
+          n += rl;
+        }
+    }
+  return n;
+}
+
 size_t
 dbt_response_invalid (char *buf, size_t cap,
                       enum dbt_invalid reason, const char *detail)
 {
   const char *r = detail != NULL && detail[0] != '\0'
                     ? detail : dbt_invalid_reason (reason);
-  int n = snprintf (buf, cap, "{\"invalid\": \"%s\"}", r);
+  /* The detail is attacker-controlled key text: it MUST be escaped,
+   * embedding it raw would allow JSON injection into the response. */
+  size_t n;
 
-  return n < 0 || (size_t) n >= cap ? 0 : (size_t) n;
+  if (cap < 16)
+    return 0;
+  memcpy (buf, "{\"invalid\": \"", 13);
+  n = json_escape_into (buf, cap, 13, r);
+  if (n == (size_t) -1 || n + 3 >= cap)
+    return 0;
+  buf[n++] = '"';
+  buf[n++] = '}';
+  buf[n] = '\0';
+  return n;
 }
 
 size_t
