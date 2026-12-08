@@ -12,6 +12,28 @@
  * request structure, all pre-allocated.
  */
 
+/*
+ * ---------------------------------------------------------------------
+ *  NOTE DU DÉVELOPPEUR (style Delannoy)
+ * ---------------------------------------------------------------------
+ *  Rôle de ce fichier : le contrat gelé de /db.  Chaque ligne écrite
+ *  sur /db est une instruction JSON (insert/select/...) ; ce fichier
+ *  la découpe en champs typés (F_STR/F_NUM/F_RAW/F_NULL) à l'aide
+ *  d'une ARÈNE (scratch) dont la taille est celle de la ligne : une
+ *  chaîne décodée ne peut jamais déborder.
+ *
+ *  Deux pièges corrigés après audit :
+ *    - parse_string() renvoie un pointeur DANS L'ARÈNE, pas dans la
+ *      ligne : reutiliser ce pointeur comme un offset dans sc.s était
+ *      de l'arithmétique entre objets distincts (UB + lecture OOB) —
+ *      on utilise directement la chaîne décodée (sel_where_col) ;
+ *    - le détail d'une réponse "invalid" est du texte contrôlé par le
+ *      client : il est échappé (json_escape_into) avant d'entrer dans
+ *      le JSON de réponse, sinon injection JSON.
+ *  Les champs entiers (run_id, version, limit) exigent des chiffres
+ *  purs : "1.5" est rejeté, pas tronqué.
+ * ---------------------------------------------------------------------
+ */
 #include "contract.h"
 
 #include <stdio.h>
