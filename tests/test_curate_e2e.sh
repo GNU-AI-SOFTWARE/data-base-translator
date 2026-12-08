@@ -10,19 +10,18 @@
 
 set -u
 
-if [ "${GNUAI_VM_TEST:-0}" != "1" ] || [ ! -e /db ]; then
-    echo "test_curate_e2e: SKIP: not in the Hurd VM (GNUAI_VM_TEST=1, /db mounted)"
-    exit 77
-fi
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/e2e-env.sh"
+trap host_cleanup EXIT INT TERM
 
 FAIL=0
 say() { printf '%s\n' "$*"; }
 fail() { say "test_curate_e2e: FAIL: $*"; FAIL=1; }
 
 db_cmd() {  # db_cmd '<json>' — append + read the response
-    printf '%s\n' "$1" >> /db 2>/dev/null
+    dwrite "$1"
     sleep 0.7
-    cat /db 2>/dev/null
+    dread
 }
 
 # checksums uniques par exécution: the VM /db persists across reboots,
