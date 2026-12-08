@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org> */
+ * SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org> */
 
 /*
  * contract.h — The frozen JSON line contract of /db (PLAN.md 3.3).

@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org>
+# SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 #
 # Integration test against a DISPOSABLE PostgreSQL cluster: the
 # suite creates and destroys its own instance (PLAN.md section 7),
@@ -28,7 +28,7 @@ fail() { say "test_pg: FAIL: $*"; FAIL=1; }
 cleanup()
 {
     if [ -n "$WORK" ] && [ -d "$WORK/cluster" ]; then
-        $ASPG pg_ctl -D "$WORK/cluster" stop -m immediate >/dev/null 2>&1
+        aspg pg_ctl -D "$WORK/cluster" stop -m immediate >/dev/null 2>&1
     fi
     [ -n "$WORK" ] && rm -rf "$WORK"
 }
@@ -75,18 +75,28 @@ CONNINFO="host=127.0.0.1 port=$PORT dbname=gnuai user=gnuai"
 
 # initdb/pg_ctl refuse to run as root: when the suite runs as root,
 # hand the disposable cluster to the unprivileged postgres user.
-ASPG=""
+# runuser is not installed everywhere (only su): use whichever exists.
+aspg() {
+    if [ "$(id -u)" = "0" ] && id postgres >/dev/null 2>&1; then
+        if command -v runuser >/dev/null 2>&1; then
+            runuser -u postgres -- "$@"
+        else
+            su postgres -s /bin/sh -c "$(printf '%s ' "$@" | sed "s/'/'\\''/g; s/^/'/; s/$/'/")"
+        fi
+    else
+        "$@"
+    fi
+}
 if [ "$(id -u)" = "0" ] && id postgres >/dev/null 2>&1; then
     chown -R postgres:postgres "$WORK"
-    ASPG="runuser -u postgres --"
 fi
 # initdb rejects the guest unset/invalid locale
 LC_ALL=C
 export LC_ALL
 
-$ASPG initdb -D "$WORK/cluster" -U gnuai --auth=trust >/dev/null 2>&1 \
+aspg initdb -D "$WORK/cluster" -U gnuai --auth=trust >/dev/null 2>&1 \
     || { say "test_pg: FAIL: initdb"; exit 1; }
-$ASPG pg_ctl -D "$WORK/cluster" -l "$WORK/postgres.log" \
+aspg pg_ctl -D "$WORK/cluster" -l "$WORK/postgres.log" \
     -o "-p $PORT -c listen_addresses=127.0.0.1 -c fsync=off -c unix_socket_directories=$WORK/sock" \
     -w start >/dev/null 2>&1 \
     || { say "test_pg: FAIL: starting the cluster"; exit 1; }

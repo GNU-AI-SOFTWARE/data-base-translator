@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org>
+# SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 #
 # GNU/Hurd CI: build and test on the REAL system, inside Debian
 # GNU/Hurd under QEMU, driven by gnu-ai/mistral-vm-debian-hurd

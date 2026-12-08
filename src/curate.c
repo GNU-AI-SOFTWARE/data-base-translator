@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org> */
+ * SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org> */
 
 /*
  * curate.c — phase 7.2: quality filters, semantic dedup, source

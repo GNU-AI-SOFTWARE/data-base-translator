@@ -11,7 +11,7 @@
   l'orchestrateur (runs les plus récents d'abord).  Test :
   `test_contract.c` (accept / reject / injection rejetée).
 SPDX-License-Identifier: GPL-3.0-or-later
-Copyright (C) 2026 Claire Ivanenka <claire@gnu-ai.org>
+Copyright (C) 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 
 Feuille de route consolidée de la pile GNU AI, dérivée des PLAN.md
 de chaque dépôt. Ordre d'écriture des translators dicté par les

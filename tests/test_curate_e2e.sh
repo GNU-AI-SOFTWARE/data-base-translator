@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org>
+# SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 #
 # Phase 7.2 acceptance (E2E, Hurd VM): the curate command over the real
 # /db PostgreSQL — quality filters drop junk, semantic dedup collapses
@@ -25,9 +25,12 @@ db_cmd() {  # db_cmd '<json>' — append + read the response
     cat /db 2>/dev/null
 }
 
-CS1=1111111111111111111111111111111111111111111111111111111111111111
-CS2=2222222222222222222222222222222222222222222222222222222222222222
-CS3=3333333333333333333333333333333333333333333333333333333333333333
+# checksums uniques par exécution: the VM /db persists across reboots,
+# fixed checksums would collide (duplicate) on a second run
+RUN=$(date +%s)$$$
+CS1=$(printf '%s-a' "$RUN" | sha256sum | cut -c1-64)
+CS2=$(printf '%s-b' "$RUN" | sha256sum | cut -c1-64)
+CS3=$(printf '%s-j' "$RUN" | sha256sum | cut -c1-64)
 
 # two rows equal at 4 significant digits (semantic dup) + one junk row
 R=$(db_cmd "{\"table\": \"training_data\", \"row\": {\"source_url\": \"e2e-curate://a\", \"content\": \"{\\\"input\\\": [0.10001, 0.2], \\\"output\\\": [0.50001, 0.6]}\", \"checksum\": \"$CS1\"}}")

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
--- SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org>
+-- SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 --
 -- Frozen schema of the GNU AI persistence layer (PLAN.md section 6).
 -- Created idempotently by data-base-translator at mount: every table

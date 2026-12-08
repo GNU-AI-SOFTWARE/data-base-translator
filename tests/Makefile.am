@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org>
+# SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 
 # The contract test runs the REAL engine on any POSIX system, with
 # or without libpq, with or without a server: dbt_parse and the
@@ -12,7 +12,7 @@
 AM_CPPFLAGS = -I$(top_srcdir)/src
 AM_CFLAGS = $(C23_CFLAGS) -Wall -Wextra
 
-TESTS = test_contract test_curate test_cli.sh test_protocol.sh test_pg.sh test_security.sh
+TESTS = test_contract test_curate test_cli.sh test_protocol.sh test_pg.sh test_security.sh test_curate_e2e.sh
 check_PROGRAMS = test_contract test_curate
 
 test_contract_SOURCES = test_contract.c

@@ -1,6 +1,6 @@
 <!--
 SPDX-License-Identifier: GPL-3.0-or-later
-Copyright (C) 2026 Claire Ivanenka <claire@gnu-ai.org>
+Copyright (C) 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 
 Kanban du Data Base Translator, dérivé du PLAN.md : une carte par
 tâche. Déplacer une carte = la déplacer entre les sections

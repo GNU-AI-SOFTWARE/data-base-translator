@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org> */
+ * SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org> */
 
 /*
  * storage.c — Persistence backend of /db: state, counters, and the
@@ -56,7 +56,7 @@ dbt_schema_ddl (void)
 {
   return
     "-- SPDX-License-Identifier: GPL-3.0-or-later\n"
-    "-- SPDX-FileCopyrightText: 2026 Claire Ivanenka <claire@gnu-ai.org>\n"
+    "-- SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>\n"
     "--\n"
     "-- Frozen schema of the GNU AI persistence layer (PLAN.md section 6).\n"
     "-- Created idempotently by data-base-translator at mount: every table\n"
