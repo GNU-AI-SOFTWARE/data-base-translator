@@ -143,3 +143,42 @@ est testable partout, exactement comme le cœur de
 - `incidents`, `users`, `access_keys`, `auth_failures` sont créés
   au montage (schéma gelé entier) mais pas encore addressables en
   écriture : phases 2 et 5.
+
+## 8. Phase 9.2 — Multi-tenant (isolation par UID)
+
+Le translator s'exécute sous l'UID du tenant (contrat Hurd : `settrans`
+lance le translator avec l'UID de l'appelant).  Au démarrage, le
+translator lit son UID via `getuid()` et l'enregistre comme tenant :
+
+- **UID 0 (root)** = tenant système : voit tout, pas de quotas.
+- **UID > 0** = tenant : isolation stricte via Row Level Security.
+
+### Schéma ajouté (phase 9.2)
+
+- `tenants(id, uid UNIQUE, name, created_at, active)` — registre des tenants.
+- `tenant_quotas(tenant_id, max_models, max_runs, max_training_mb, max_storage_mb)` — quotas par tenant (NULL = illimité).
+- Colonnes `tenant_id` ajoutées aux tables : `runs`, `run_instances`,
+  `training_data`, `models`, `feedback`, `curated_datasets`, `eval_runs`.
+
+### Row Level Security (RLS)
+
+- RLS est **FORCE** sur toutes les tables scopées : même le propriétaire
+  est soumis aux policies.
+- Policy `tenant_isolation` : `USING (tenant_id IS NULL OR tenant_id = dbt_current_tenant_id())`
+- Policy `tenant_write` : `WITH CHECK (tenant_id = dbt_current_tenant_id() OR (dbt_current_tenant_id() IS NULL AND tenant_id IS NULL))`
+- `dbt_current_tenant_id()` lit `current_setting('app.tenant_id')`, positionné
+  par le translator à la connexion (`SET app.tenant_id = '<id>'`).
+
+### Quotas
+
+Avant chaque insert dans `runs`, `models` ou `training_data`, le
+translator vérifie le quota du tenant (`dbt_check_quota`).  Si le quota
+est dépassé, l'insert est refusé avec `{"invalid": "quota"}`.
+
+### Test d'acceptation
+
+`tests/test_tenant_isolation.sh` vérifie :
+1. Un tenant (UID 1001) ne voit pas les lignes d'un autre (UID 1002).
+2. Un tenant ne peut pas écrire dans les lignes d'un autre (RLS bloque).
+3. Les quotas bloquent les inserts au-delà de la limite.
+4. Le tenant système (root) voit tout.

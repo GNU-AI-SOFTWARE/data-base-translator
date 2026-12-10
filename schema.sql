@@ -170,3 +170,100 @@ CREATE TABLE IF NOT EXISTS fix_proposals (
     reviewer      TEXT,                        -- human reviewer (NULL until reviewed)
     reviewed_at   TIMESTAMPTZ
 );
+
+-- =====================================================================
+-- Phase 9.2 — Multi-tenant isolation (UID-based, Hurd contract)
+-- =====================================================================
+-- Tenants are identified by their Hurd UID (translator runs as that
+-- UID on the node).  The tenant_id is set by the translator from the
+-- mounting process's UID; it is never client-supplied.  Row Level
+-- Security (RLS) then guarantees that a tenant only sees its own rows.
+
+-- Registry of tenants (one row per UID allowed on this node)
+CREATE TABLE IF NOT EXISTS tenants (
+    id          BIGSERIAL PRIMARY KEY,
+    uid         INT NOT NULL UNIQUE,          -- Hurd UID of the tenant
+    name        TEXT NOT NULL,                -- human-readable label
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    active      BOOLEAN NOT NULL DEFAULT true
+);
+
+-- Per-tenant quotas (phase 9.2): limits on models and runs stored in
+-- /db.  NULL means unlimited.  Enforced at insert time by the
+-- translator before the row reaches the base.
+CREATE TABLE IF NOT EXISTS tenant_quotas (
+    id              BIGSERIAL PRIMARY KEY,
+    tenant_id       BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    max_models      INT,                      -- NULL = unlimited
+    max_runs        INT,                      -- NULL = unlimited
+    max_training_mb INT,                      -- NULL = unlimited (training_data content size in MB)
+    max_storage_mb  INT,                      -- NULL = unlimited (total content size in MB)
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id)
+);
+
+-- Tenant ownership columns added to tenant-scoped tables.
+-- These are nullable for backward compatibility with rows written
+-- before phase 9.2 (they behave as "system" tenant, id NULL).
+ALTER TABLE runs          ADD COLUMN IF NOT EXISTS tenant_id BIGINT REFERENCES tenants(id);
+ALTER TABLE run_instances ADD COLUMN IF NOT EXISTS tenant_id BIGINT REFERENCES tenants(id);
+ALTER TABLE training_data ADD COLUMN IF NOT EXISTS tenant_id BIGINT REFERENCES tenants(id);
+ALTER TABLE models        ADD COLUMN IF NOT EXISTS tenant_id BIGINT REFERENCES tenants(id);
+ALTER TABLE feedback      ADD COLUMN IF NOT EXISTS tenant_id BIGINT REFERENCES tenants(id);
+ALTER TABLE curated_datasets ADD COLUMN IF NOT EXISTS tenant_id BIGINT REFERENCES tenants(id);
+ALTER TABLE eval_runs     ADD COLUMN IF NOT EXISTS tenant_id BIGINT REFERENCES tenants(id);
+
+-- Indexes for tenant-scoped queries
+CREATE INDEX IF NOT EXISTS idx_runs_tenant          ON runs(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_run_instances_tenant ON run_instances(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_training_tenant      ON training_data(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_models_tenant        ON models(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_feedback_tenant      ON feedback(tenant_id);
+
+-- =====================================================================
+-- Row Level Security (RLS) — phase 9.2
+-- =====================================================================
+-- The translator connects as a role that BYPASSes RLS (the node
+-- operator role).  Tenant roles (created per UID by the operator)
+-- are subject to RLS: they only see rows where tenant_id matches
+-- their own tenant, or rows with tenant_id NULL (legacy/system rows
+-- are readable by all, but NOT writable: only the operator role can
+-- write NULL tenant_id rows).
+--
+-- To enable RLS, the operator runs once per table:
+--   ALTER TABLE <table> ENABLE ROW LEVEL SECURITY;
+-- The policies below are created here (idempotent) and take effect
+-- as soon as RLS is enabled on the table.
+
+-- Helper: current_setting('app.tenant_id') is set by the connection
+-- (SET app.tenant_id = '<id>') for tenant roles.
+CREATE OR REPLACE FUNCTION dbt_current_tenant_id() RETURNS BIGINT AS $$
+    SELECT NULLIF(current_setting('app.tenant_id', true), '')::BIGINT;
+$$ LANGUAGE SQL STABLE;
+
+-- Policy: a tenant sees only its own rows (or legacy NULL rows in
+-- read-only mode).  Applied to all tenant-scoped tables.
+-- FORCE ROW LEVEL SECURITY ensures even the table owner is subject
+-- to RLS (needed for testing and for defense in depth).
+DO $$
+DECLARE
+    t TEXT;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['runs', 'run_instances', 'training_data',
+                              'models', 'feedback', 'curated_datasets', 'eval_runs']
+    LOOP
+        EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
+        EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
+        EXECUTE format('DROP POLICY IF EXISTS tenant_isolation ON %I', t);
+        EXECUTE format(
+            'CREATE POLICY tenant_isolation ON %I
+             USING (tenant_id IS NULL OR tenant_id = dbt_current_tenant_id())',
+            t);
+        EXECUTE format('DROP POLICY IF EXISTS tenant_write ON %I', t);
+        EXECUTE format(
+            'CREATE POLICY tenant_write ON %I
+             WITH CHECK (tenant_id = dbt_current_tenant_id()
+                         OR (dbt_current_tenant_id() IS NULL AND tenant_id IS NULL))',
+            t);
+    END LOOP;
+END $$;

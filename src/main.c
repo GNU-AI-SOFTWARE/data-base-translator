@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "ops.h"
 #include "storage.h"
@@ -121,6 +122,13 @@ main (int argc, char *argv[])
     /* The base commands are answered before any library call. */
     if (handle_gnu_options (argc, argv, &conninfo))
         return EXIT_SUCCESS;
+
+    /* Phase 9.2: multi-tenant — the tenant is the mounting process's
+     * UID (Hurd contract: the translator runs as the tenant's UID).
+     * Root (UID 0) is the system tenant: no isolation, no quotas. */
+    long tenant_uid = (long) getuid ();
+    dbt_storage_set_tenant (tenant_uid);
+    fprintf (stderr, "db-translator: tenant UID %ld\n", tenant_uid);
 
     ops_init (conninfo);
 

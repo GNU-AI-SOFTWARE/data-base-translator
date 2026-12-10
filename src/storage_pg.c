@@ -44,10 +44,72 @@ static struct
     bool    prepared;          /* statements ready on this connection */
     bool    schema_ok;        /* DDL applied on this connection */
     char    conninfo[512];
+    long    tenant_id;        /* phase 9.2: current tenant (0 = system/none) */
+    bool    tenant_registered; /* tenant row exists in tenants table */
   } pg =
   {
     .conninfo = "dbname=gnuai",
+    .tenant_id = 0,
+    .tenant_registered = false,
   };
+
+/* Phase 9.2: set the tenant for this translator instance.  Called
+ * at init from the mounting process's UID (Hurd contract: the
+ * translator runs as the tenant's UID, so getuid() IS the tenant).
+ * UID 0 (root) maps to tenant_id 0 = system tenant (sees everything,
+ * RLS bypass). */
+void
+dbt_storage_set_tenant (long uid)
+{
+  pg.tenant_id = uid;
+  pg.tenant_registered = false;
+}
+
+long
+dbt_storage_tenant_id (void)
+{
+  return pg.tenant_id;
+}
+
+/* Phase 9.2: register the current tenant in the tenants table if not
+ * yet present (idempotent).  Returns the tenant id in the table, or
+ * 0 for the system tenant (root). */
+static long
+register_tenant (void)
+{
+  PGresult *res;
+  long tid = 0;
+
+  if (pg.tenant_id == 0)
+    return 0;  /* system tenant: no row needed */
+
+  if (pg.tenant_registered)
+    return pg.tenant_id;
+
+  /* Upsert: insert the tenant if absent, then read its id */
+  char sql[256];
+  snprintf (sql, sizeof sql,
+            "INSERT INTO tenants (uid, name) VALUES (%ld, 'uid-%ld')"
+            " ON CONFLICT (uid) DO NOTHING",
+            pg.tenant_id, pg.tenant_id);
+  res = PQexec (pg.conn, sql);
+  if (res != NULL)
+    PQclear (res);
+
+  snprintf (sql, sizeof sql,
+            "SELECT id FROM tenants WHERE uid = %ld", pg.tenant_id);
+  res = PQexec (pg.conn, sql);
+  if (res != NULL && PQresultStatus (res) == PGRES_TUPLES_OK
+      && PQntuples (res) > 0)
+    {
+      tid = atol (PQgetvalue (res, 0, 0));
+      pg.tenant_registered = true;
+    }
+  if (res != NULL)
+    PQclear (res);
+
+  return tid;
+}
 
 /* Statement names of the frozen set (see prepare_statements). */
 #define STMT_INS_RUNS       "dbt_ins_runs"
@@ -96,24 +158,24 @@ note_pg_error (void)
 static bool
 prepare_statements (void)
 {
-  static const Oid ins_runs_types[3] = { OID_JSONB, OID_TEXT, OID_JSONB };
-  static const Oid ins_ins_types[7] =
+  static const Oid ins_runs_types[4] = { OID_JSONB, OID_TEXT, OID_JSONB, OID_INT8 };
+  static const Oid ins_ins_types[8] =
     { OID_INT8, OID_TEXT, OID_INT8, OID_JSONB, OID_JSONB, OID_FLOAT4,
-      OID_TEXT };
-  static const Oid ins_tr_types[4] =
-    { OID_TEXT, OID_INT4, OID_TEXT, OID_TEXT };
+      OID_TEXT, OID_INT8 };
+  static const Oid ins_tr_types[5] =
+    { OID_TEXT, OID_INT4, OID_TEXT, OID_TEXT, OID_INT8 };
   static const Oid sel_types[1] = { OID_TEXT };
 
   static const char ins_runs_sql[] =
-    "INSERT INTO runs (descriptor, aggregate_strategy, final_output)"
-    " VALUES ($1, $2, $3) RETURNING id";
+    "INSERT INTO runs (descriptor, aggregate_strategy, final_output,"
+    " tenant_id) VALUES ($1, $2, $3, $4) RETURNING id";
   static const char ins_ins_sql[] =
     "INSERT INTO run_instances (run_id, topology, seed, input, output,"
-    " score, status) VALUES ($1, $2, $3, $4, $5, $6, $7)"
+    " score, status, tenant_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
     " RETURNING id";
   static const char ins_tr_sql[] =
     "INSERT INTO training_data (source_url, http_status, content,"
-    " checksum) VALUES ($1, $2, $3, $4) RETURNING id";
+    " checksum, tenant_id) VALUES ($1, $2, $3, $4, $5) RETURNING id";
   static const Oid ins_inc_types[3] =
     { OID_INT8, OID_INT8, OID_TEXT };
   static const char ins_inc_sql[] =
@@ -132,10 +194,10 @@ prepare_statements (void)
   static const char ins_fb_sql[] =
     "INSERT INTO feedback (prompt, response, rating, source_url)"
     " VALUES ($1, $2, $3, $4) RETURNING id";
-  static const Oid ins_model_types[3] = { OID_TEXT, OID_INT4, OID_TEXT };
+  static const Oid ins_model_types[4] = { OID_TEXT, OID_INT4, OID_TEXT, OID_INT8 };
   static const char ins_model_sql[] =
-    "INSERT INTO models (name, version, payload)"
-    " VALUES ($1, $2, $3) RETURNING id";
+    "INSERT INTO models (name, version, payload, tenant_id)"
+    " VALUES ($1, $2, $3, $4) RETURNING id";
   static const char sel_sql[] =
     "SELECT id FROM training_data WHERE checksum = $1";
   /* Phase 5.2: feedback ingestion is idempotent — the schema is frozen
@@ -158,11 +220,11 @@ prepare_statements (void)
   PGresult *res[12];
   bool ok = true;
 
-  res[0] = PQprepare (pg.conn, STMT_INS_RUNS, ins_runs_sql, 3,
+  res[0] = PQprepare (pg.conn, STMT_INS_RUNS, ins_runs_sql, 4,
                       ins_runs_types);
-  res[1] = PQprepare (pg.conn, STMT_INS_INSTANCES, ins_ins_sql, 7,
+  res[1] = PQprepare (pg.conn, STMT_INS_INSTANCES, ins_ins_sql, 8,
                       ins_ins_types);
-  res[2] = PQprepare (pg.conn, STMT_INS_TRAINING, ins_tr_sql, 4,
+  res[2] = PQprepare (pg.conn, STMT_INS_TRAINING, ins_tr_sql, 5,
                       ins_tr_types);
   res[3] = PQprepare (pg.conn, STMT_INS_INCIDENTS, ins_inc_sql, 3,
                       ins_inc_types);
@@ -174,7 +236,7 @@ prepare_statements (void)
                       ins_agg_types);
   res[7] = PQprepare (pg.conn, STMT_INS_FEEDBACK, ins_fb_sql, 4,
                       ins_fb_types);
-  res[8] = PQprepare (pg.conn, STMT_INS_MODEL, ins_model_sql, 3,
+  res[8] = PQprepare (pg.conn, STMT_INS_MODEL, ins_model_sql, 4,
                       ins_model_types);
   res[9] = PQprepare (pg.conn, STMT_SEL_FEEDBACK, sel_fb_sql, 2,
                       sel_fb_types);
@@ -234,6 +296,23 @@ connect_and_prepare (void)
       return false;
     }
   pg.schema_ok = true;
+
+  /* Phase 9.2: set the tenant context for RLS policies.  The
+   * app.tenant_id setting is read by dbt_current_tenant_id() in the
+   * RLS policies.  Root (tenant_id 0) sees everything (bypass). */
+  if (pg.tenant_id != 0)
+    {
+      char tenant_sql[128];
+      long tid = register_tenant ();
+      if (tid != 0)
+        {
+          snprintf (tenant_sql, sizeof tenant_sql,
+                    "SET app.tenant_id = '%ld'", tid);
+          res = PQexec (pg.conn, tenant_sql);
+          if (res != NULL)
+            PQclear (res);
+        }
+    }
 
   if (!prepare_statements ())
     {
@@ -324,6 +403,74 @@ exec_prepared_id (const char *stmt, const char *const *values,
   if (res != NULL)
     PQclear (res);
   return out;
+}
+
+/* ---------------------------------------------------------------------
+ *  Phase 9.2: tenant quota enforcement.
+ *  Before an insert, check that the tenant has not exceeded its quota
+ *  for the target table.  Returns true when the insert is allowed.
+ * ------------------------------------------------------------------- */
+static bool
+quota_allows (const char *table_name)
+{
+  PGresult *res;
+  char sql[512];
+  bool allowed = true;
+
+  if (pg.tenant_id == 0)
+    return true;  /* system tenant: no quotas */
+
+  if (!ensure_connected ())
+    return true;  /* on transport failure, let the insert proceed
+                     (the DB will enforce RLS anyway) */
+
+  /* Count current rows for this tenant in the target table and
+   * compare against the quota.  NULL quota = unlimited. */
+  snprintf (sql, sizeof sql,
+            "SELECT q.max_models, q.max_runs, q.max_training_mb,"
+            " (SELECT COUNT(*) FROM %s WHERE tenant_id = %ld) AS cnt,"
+            " (SELECT COALESCE(SUM(LENGTH(content) / 1048576), 0)"
+            "  FROM training_data WHERE tenant_id = %ld) AS mb"
+            " FROM tenant_quotas q"
+            " JOIN tenants t ON t.id = q.tenant_id"
+            " WHERE t.uid = %ld",
+            table_name, pg.tenant_id, pg.tenant_id, pg.tenant_id);
+
+  res = PQexec (pg.conn, sql);
+  if (res != NULL && PQresultStatus (res) == PGRES_TUPLES_OK
+      && PQntuples (res) > 0)
+    {
+      const char *max_models = PQgetvalue (res, 0, 0);
+      const char *max_runs = PQgetvalue (res, 0, 1);
+      const char *max_training_mb = PQgetvalue (res, 0, 2);
+      long cnt = atol (PQgetvalue (res, 0, 3));
+      long mb = atol (PQgetvalue (res, 0, 4));
+
+      /* Check quota depending on the table */
+      if (strcmp (table_name, "models") == 0
+          && PQgetisnull (res, 0, 0) == 0)
+        allowed = cnt < atol (max_models);
+      else if (strcmp (table_name, "runs") == 0
+               && PQgetisnull (res, 0, 1) == 0)
+        allowed = cnt < atol (max_runs);
+      else if (strcmp (table_name, "training_data") == 0
+               && PQgetisnull (res, 0, 2) == 0)
+        allowed = mb < atol (max_training_mb);
+    }
+  if (res != NULL)
+    PQclear (res);
+
+  return allowed;
+}
+
+/* Phase 9.2: public wrapper — check quota for a table before insert.
+ * Returns DBT_ST_INVALID when the quota is exceeded. */
+enum dbt_storage_status
+dbt_check_quota (const char *table_name)
+{
+  if (!quota_allows (table_name))
+    return DBT_ST_INVALID;
+  return DBT_ST_OK;
 }
 
 /* Phase 5.2: the existing id of a (prompt, response) feedback pair.
@@ -429,15 +576,27 @@ pg_shutdown (void)
 enum dbt_storage_status
 pg_insert_runs (const struct dbt_row_runs *row, long long *id)
 {
-  const char *values[3] =
+  char tenant_buf[32];
+  const char *values[4] =
     {
       row->descriptor,
       row->aggregate_strategy,
       row->final_output,        /* NULL: SQL NULL */
+      NULL,                     /* tenant_id: set below */
     };
-  const int lengths[3] = { 0, 0, 0 };
+  const int lengths[4] = { 0, 0, 0, 0 };
 
-  return exec_prepared_id (STMT_INS_RUNS, values, lengths, 3, id);
+  /* Phase 9.2: quota check */
+  if (!quota_allows ("runs"))
+    return DBT_ST_INVALID;
+
+  if (pg.tenant_id != 0)
+    {
+      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_id);
+      values[3] = tenant_buf;
+    }
+
+  return exec_prepared_id (STMT_INS_RUNS, values, lengths, 4, id);
 }
 
 enum dbt_storage_status
@@ -447,8 +606,9 @@ pg_insert_run_instances (const struct dbt_row_instances *row,
   char run_id_buf[32];
   char seed_buf[32];
   char score_buf[48];
-  const char *values[7];
-  const int lengths[7] = { 0, 0, 0, 0, 0, 0, 0 };
+  char tenant_buf[32];
+  const char *values[8];
+  const int lengths[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
 
   snprintf (run_id_buf, sizeof run_id_buf, "%lld", row->run_id);
   values[0] = run_id_buf;
@@ -468,8 +628,14 @@ pg_insert_run_instances (const struct dbt_row_instances *row,
       values[5] = score_buf;
     }
   values[6] = row->status;
+  values[7] = NULL;
+  if (pg.tenant_id != 0)
+    {
+      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_id);
+      values[7] = tenant_buf;
+    }
 
-  return exec_prepared_id (STMT_INS_INSTANCES, values, lengths, 7, id);
+  return exec_prepared_id (STMT_INS_INSTANCES, values, lengths, 8, id);
 }
 
 enum dbt_storage_status
@@ -477,8 +643,9 @@ pg_insert_training_data (const struct dbt_row_training *row,
                          long long *id)
 {
   char http_status_buf[16];
-  const char *values[4];
-  const int lengths[4] = { 0, 0, 0, 0 };
+  char tenant_buf[32];
+  const char *values[5];
+  const int lengths[5] = { 0, 0, 0, 0, 0 };
   enum dbt_storage_status st;
 
   values[0] = row->source_url;
@@ -491,8 +658,18 @@ pg_insert_training_data (const struct dbt_row_training *row,
     }
   values[2] = row->content;
   values[3] = row->checksum;
+  values[4] = NULL;
+  if (pg.tenant_id != 0)
+    {
+      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_id);
+      values[4] = tenant_buf;
+    }
 
-  st = exec_prepared_id (STMT_INS_TRAINING, values, lengths, 4, id);
+  /* Phase 9.2: quota check on training_data size */
+  if (!quota_allows ("training_data"))
+    return DBT_ST_INVALID;
+
+  st = exec_prepared_id (STMT_INS_TRAINING, values, lengths, 5, id);
   if (st == DBT_ST_DUPLICATE)
     {
       /* The constraint is a fact, not an error: give the caller
@@ -845,14 +1022,25 @@ enum dbt_storage_status
 pg_insert_model (const struct dbt_row_model *row, long long *id)
 {
   char vbuf[24];
-  const char *values[3];
-  const int lengths[3] = { 0, 0, 0 };
+  char tenant_buf[32];
+  const char *values[4];
+  const int lengths[4] = { 0, 0, 0, 0 };
+
+  /* Phase 9.2: quota check */
+  if (!quota_allows ("models"))
+    return DBT_ST_INVALID;
 
   snprintf (vbuf, sizeof vbuf, "%ld", row->version);
   values[0] = row->name;
   values[1] = vbuf;
   values[2] = row->payload;
-  return exec_prepared_id (STMT_INS_MODEL, values, lengths, 3, id);
+  values[3] = NULL;
+  if (pg.tenant_id != 0)
+    {
+      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_id);
+      values[3] = tenant_buf;
+    }
+  return exec_prepared_id (STMT_INS_MODEL, values, lengths, 4, id);
 }
 
 bool

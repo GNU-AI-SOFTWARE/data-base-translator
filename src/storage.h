@@ -114,4 +114,13 @@ void dbt_storage_set_error (const char *msg);
  * schema.sql file byte for byte: the two can never drift apart. */
 const char *dbt_schema_ddl (void);
 
+/* Phase 9.2: multi-tenant support.  The tenant is set at init from
+ * the mounting process's UID (Hurd contract).  UID 0 = system tenant
+ * (no isolation, no quotas). */
+void dbt_storage_set_tenant (long uid);
+long dbt_storage_tenant_id (void);
+/* Check the quota of the current tenant for a table before insert.
+ * Returns DBT_ST_INVALID when the quota is exceeded. */
+enum dbt_storage_status dbt_check_quota (const char *table_name);
+
 #endif /* DBT_STORAGE_H */
