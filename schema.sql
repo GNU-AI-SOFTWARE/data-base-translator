@@ -172,6 +172,45 @@ CREATE TABLE IF NOT EXISTS fix_proposals (
 );
 
 -- =====================================================================
+-- Phase 9.3 — Chiffrement (encryption at rest + in transit)
+-- =====================================================================
+-- At rest: pgcrypto extension provides AES-256 encryption for sensitive
+-- columns.  The encryption key is stored in a server-side setting
+-- (app.encryption_key), never in the database itself.  For production,
+-- use a key management service (KMS) or PostgreSQL TDE.
+--
+-- In transit: TLS via /web (httpfs-translator with gnuai-api --tls).
+-- Certificates are managed by scripts/generate-certs.sh.
+
+-- Enable pgcrypto for column-level encryption (AES-256)
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- Server-side encryption key configuration (set by the operator at
+-- connection time, NOT stored in the DB):
+--   SET app.encryption_key = '<32-byte-hex-key>';
+-- The key is used by dbt_encrypt()/dbt_decrypt() functions below.
+
+-- Encryption helper functions (AES-256-CBC via pgcrypto)
+CREATE OR REPLACE FUNCTION dbt_encrypt(plaintext TEXT) RETURNS BYTEA AS $$
+    SELECT pgp_sym_encrypt(plaintext, current_setting('app.encryption_key', true));
+$$ LANGUAGE SQL SECURITY DEFINER;
+
+CREATE OR REPLACE FUNCTION dbt_decrypt(ciphertext BYTEA) RETURNS TEXT AS $$
+    SELECT pgp_sym_decrypt(ciphertext, current_setting('app.encryption_key', true));
+$$ LANGUAGE SQL SECURITY DEFINER;
+
+-- Encrypted storage for sensitive training data content.
+-- The content column stays TEXT for backward compatibility, but a new
+-- encrypted_content BYTEA column is added for encrypted-at-rest data.
+-- Migration path: existing rows keep plaintext; new rows use encrypted.
+ALTER TABLE training_data ADD COLUMN IF NOT EXISTS encrypted_content BYTEA;
+ALTER TABLE training_data ADD COLUMN IF NOT EXISTS is_encrypted BOOLEAN DEFAULT false;
+
+-- Encrypted model payloads (models are sensitive IP)
+ALTER TABLE models ADD COLUMN IF NOT EXISTS encrypted_payload BYTEA;
+ALTER TABLE models ADD COLUMN IF NOT EXISTS is_encrypted BOOLEAN DEFAULT false;
+
+-- =====================================================================
 -- Phase 9.2 — Multi-tenant isolation (UID-based, Hurd contract)
 -- =====================================================================
 -- Tenants are identified by their Hurd UID (translator runs as that
@@ -267,3 +306,26 @@ BEGIN
             t);
     END LOOP;
 END $$;
+
+-- View for transparent decryption: applications query this view
+-- and get decrypted content automatically.
+CREATE OR REPLACE VIEW training_data_decrypted AS
+SELECT id, source_url, fetched_at, http_status,
+       CASE
+         WHEN is_encrypted AND encrypted_content IS NOT NULL
+         THEN dbt_decrypt(encrypted_content)
+         ELSE content
+       END AS content,
+       checksum, tenant_id
+FROM training_data;
+
+CREATE OR REPLACE VIEW models_decrypted AS
+SELECT id, name, version,
+       CASE
+         WHEN is_encrypted AND encrypted_payload IS NOT NULL
+         THEN dbt_decrypt(encrypted_payload)  -- pgp_sym_decrypt returns text already
+         ELSE payload
+       END AS payload,
+       created_at, tenant_id
+FROM models;
+

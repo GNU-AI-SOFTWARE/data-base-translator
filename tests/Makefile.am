@@ -12,7 +12,7 @@
 AM_CPPFLAGS = -I$(top_srcdir)/src
 AM_CFLAGS = $(C23_CFLAGS) -Wall -Wextra
 
-TESTS = test_contract test_curate test_cli.sh test_protocol.sh test_pg.sh test_security.sh test_curate_e2e.sh test_tenant_isolation.sh
+TESTS = test_contract test_curate test_cli.sh test_protocol.sh test_pg.sh test_security.sh test_curate_e2e.sh test_tenant_isolation.sh test_encryption.sh
 check_PROGRAMS = test_contract test_curate
 
 test_contract_SOURCES = test_contract.c
@@ -23,4 +23,4 @@ test_curate_SOURCES = test_curate.c
 test_curate_CPPFLAGS = $(AM_CPPFLAGS)
 test_curate_LDADD = $(top_builddir)/src/libdbtcore.a -lm
 
-EXTRA_DIST = test_cli.sh test_protocol.sh test_pg.sh test_curate_e2e.sh test_tenant_isolation.sh
+EXTRA_DIST = test_cli.sh test_protocol.sh test_pg.sh test_curate_e2e.sh test_tenant_isolation.sh test_encryption.sh

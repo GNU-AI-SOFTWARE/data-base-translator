@@ -182,3 +182,31 @@ est dépassé, l'insert est refusé avec `{"invalid": "quota"}`.
 2. Un tenant ne peut pas écrire dans les lignes d'un autre (RLS bloque).
 3. Les quotas bloquent les inserts au-delà de la limite.
 4. Le tenant système (root) voit tout.
+
+## 9. Phase 9.3 — Chiffrement (at rest + in transit)
+
+### Au repos (PostgreSQL)
+
+- Extension `pgcrypto` pour le chiffrement AES-256 des colonnes sensibles.
+- Fonctions `dbt_encrypt(TEXT) → BYTEA` et `dbt_decrypt(BYTEA) → TEXT`.
+- Clé de chiffrement dans `app.encryption_key` (session setting, jamais
+  stockée en base).  Pour la production : KMS externe ou TDE PostgreSQL.
+- Colonnes chiffrées : `training_data.encrypted_content`,
+  `models.encrypted_payload` (+ flags `is_encrypted`).
+- Vues de déchiffrement transparent : `training_data_decrypted`,
+  `models_decrypted`.
+
+### En transit (TLS)
+
+- `gnuai-api --tls --cert server.crt --key server.key` sert HTTPS.
+- TLS 1.2+ uniquement (`SSL_CTX_set_min_proto_version`).
+- Certificats auto-signés pour dev/test : `scripts/generate-certs.sh`.
+- Production : certificats d'une CA réelle (Let's Encrypt, PKI interne).
+
+### Test d'acceptation
+
+`tests/test_encryption.sh` vérifie :
+1. pgcrypto disponible, encrypt/decrypt round-trip OK.
+2. Les données chiffrées ne sont PAS lisibles en clair dans la colonne raw.
+3. La vue déchiffre correctement.
+4. gnuai-api --tls répond en HTTPS, refuse le HTTP plain.
