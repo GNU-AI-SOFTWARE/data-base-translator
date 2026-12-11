@@ -15,7 +15,8 @@ libdbtcore_a_SOURCES = \
     curate.c \
     sha256.c \
     storage.c \
-    ops.c
+    ops.c \
+    debuglog.c
 
 # The internal headers are part of the core library: listing them
 # here puts them in the distribution so the VPATH builds of
@@ -26,7 +27,8 @@ noinst_HEADERS = \
     ops.h \
     sha256.h \
     storage.h \
-    storage_pg.h
+    storage_pg.h \
+    debuglog.h
 
 if HAVE_LIBPQ
 libdbtcore_a_SOURCES += storage_pg.c

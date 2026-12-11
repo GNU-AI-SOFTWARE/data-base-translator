@@ -27,6 +27,7 @@
 #endif
 
 #include "storage_pg.h"
+#include "debuglog.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -261,6 +262,11 @@ connect_and_prepare (void)
 {
   PGresult *res;
   ExecStatusType st;
+  char tenant_str[32];
+  snprintf (tenant_str, sizeof tenant_str, "%ld", pg.tenant_id);
+
+  debuglog (DEBUGLOG_DEBUG, "db", "connecting to PostgreSQL",
+            "conninfo", pg.conninfo, "tenant_id", tenant_str, NULL);
 
   if (pg.conn != NULL)
     {
@@ -588,13 +594,23 @@ pg_insert_runs (const struct dbt_row_runs *row, long long *id)
 
   /* Phase 9.2: quota check */
   if (!quota_allows ("runs"))
-    return DBT_ST_INVALID;
+    {
+      debuglog (DEBUGLOG_WARN, "db", "quota exceeded, insert rejected",
+                "table", "runs", "tenant_id",
+                pg.tenant_id != 0 ? (snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_id), tenant_buf) : "0",
+                NULL);
+      return DBT_ST_INVALID;
+    }
 
   if (pg.tenant_id != 0)
     {
       snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_id);
       values[3] = tenant_buf;
     }
+
+  debuglog (DEBUGLOG_DEBUG, "db", "insert runs",
+            "tenant_id", values[3] ? values[3] : "system",
+            "strategy", row->aggregate_strategy, NULL);
 
   return exec_prepared_id (STMT_INS_RUNS, values, lengths, 4, id);
 }

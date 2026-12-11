@@ -36,6 +36,7 @@
 
 #include "ops.h"
 #include "storage.h"
+#include "debuglog.h"
 
 /* --- The GNU base commands ----------------------------------------
    Every binary of the GNU AI stack answers --version and --help
@@ -128,7 +129,37 @@ main (int argc, char *argv[])
      * Root (UID 0) is the system tenant: no isolation, no quotas. */
     long tenant_uid = (long) getuid ();
     dbt_storage_set_tenant (tenant_uid);
-    fprintf (stderr, "db-translator: tenant UID %ld\n", tenant_uid);
+
+    /* Phase 9.4: debug logging — structured logs with rotation.
+     * Log level from env DBT_LOG_LEVEL (default INFO).
+     * Log file from env DBT_LOG_FILE (default /var/log/gnuai/db-translator.log,
+     * fallback to stderr-only if the directory is not writable). */
+    const char *log_level_env = getenv ("DBT_LOG_LEVEL");
+    debuglog_level_t log_level = DEBUGLOG_INFO;
+    if (log_level_env != NULL)
+      {
+        if (strcasecmp (log_level_env, "DEBUG") == 0) log_level = DEBUGLOG_DEBUG;
+        else if (strcasecmp (log_level_env, "INFO") == 0) log_level = DEBUGLOG_INFO;
+        else if (strcasecmp (log_level_env, "WARN") == 0) log_level = DEBUGLOG_WARN;
+        else if (strcasecmp (log_level_env, "ERROR") == 0) log_level = DEBUGLOG_ERROR;
+      }
+    const char *log_file = getenv ("DBT_LOG_FILE");
+    if (log_file == NULL)
+      log_file = "/var/log/gnuai/db-translator.log";
+    /* Try to init file logging; fall back to stderr-only */
+    if (debuglog_init (log_file, log_level, 10 * 1024 * 1024, 5, true) != 0)
+      debuglog_init (NULL, log_level, 0, 0, true);
+
+    debuglog (DEBUGLOG_INFO, "db", "db-translator starting",
+              "version", VERSION, NULL);
+    {
+      char uid_str[16];
+      snprintf (uid_str, sizeof uid_str, "%ld", tenant_uid);
+      debuglog (DEBUGLOG_INFO, "db", "tenant identified",
+                "tenant_uid", uid_str,
+                "log_file", debuglog_path() ? debuglog_path() : "stderr",
+                NULL);
+    }
 
     ops_init (conninfo);
 
