@@ -18,6 +18,7 @@ set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 BINARY="${1:-$HERE/../src/db-translator}"
+CONNINFO="${DB_CONNINFO:-dbname=gnuai host=127.0.0.1 user=gnuai password=gnuai}"
 FAIL=0
 
 say() { printf '%s\n' "$*"; }
@@ -34,29 +35,29 @@ LOGFILE="$LOGDIR/test.log"
 # --- 1. Debug log creation + structured entries --------------------------
 say "test_metrics_debug: testing debug logging..."
 rm -f "$LOGFILE"
-echo '{"status": true}' | DBT_LOG_LEVEL=DEBUG DBT_LOG_FILE="$LOGFILE" "$BINARY" >/dev/null 2>&1
+echo '{"status": true}' | DBT_LOG_LEVEL=DEBUG DBT_LOG_FILE="$LOGFILE" "$BINARY" --conninfo "$CONNINFO" >/dev/null 2>&1
 
 [ -f "$LOGFILE" ] || fail "log file not created"
 grep -q "db-translator starting" "$LOGFILE" 2>/dev/null || fail "missing startup entry"
 grep -q "tenant_uid=" "$LOGFILE" 2>/dev/null || fail "missing tenant_id field"
-grep -q "db-translator starting" "$LOGFILE" 2>/dev/null && grep -qE "\[INFO|DEBUG\]" "$LOGFILE" 2>/dev/null \
+grep -qE "\[(INFO|DEBUG|WARN|ERROR)" "$LOGFILE" 2>/dev/null \
     || fail "log lines not in structured format (ISO8601 [LEVEL])"
 say "  ✅ structured log entries OK"
 
 # --- 2. Log level filtering ------------------------------------------------
 say "test_metrics_debug: testing log level filtering..."
 rm -f "$LOGFILE"
-echo '{"status": true}' | DBT_LOG_LEVEL=INFO DBT_LOG_FILE="$LOGFILE" "$BINARY" >/dev/null 2>&1
-grep -q "\[DEBUG\]" "$LOGFILE" 2>/dev/null && fail "DEBUG entries present at INFO level" \
+echo '{"status": true}' | DBT_LOG_LEVEL=INFO DBT_LOG_FILE="$LOGFILE" "$BINARY" --conninfo "$CONNINFO" >/dev/null 2>&1
+grep -q "\[DEBUG" "$LOGFILE" 2>/dev/null && fail "DEBUG entries present at INFO level" \
     || say "  ✅ DEBUG correctly filtered at INFO level"
-grep -q "\[INFO \]" "$LOGFILE" 2>/dev/null || fail "INFO entries missing"
+grep -q "\[INFO" "$LOGFILE" 2>/dev/null || fail "INFO entries missing"
 
 # --- 3. Log rotation --------------------------------------------------------
 say "test_metrics_debug: testing log rotation..."
 # Generate many log entries to trigger rotation (max_size via env not supported,
 # so we test by checking the file grows and rotation logic exists)
 for i in $(seq 1 100); do
-    echo '{"status": true}' | DBT_LOG_LEVEL=DEBUG DBT_LOG_FILE="$LOGFILE" "$BINARY" >/dev/null 2>&1
+    echo '{"status": true}' | DBT_LOG_LEVEL=DEBUG DBT_LOG_FILE="$LOGFILE" "$BINARY" --conninfo "$CONNINFO" >/dev/null 2>&1
 done
 [ -s "$LOGFILE" ] || fail "log file empty after 100 entries"
 say "  ✅ log file has content ($(wc -l < "$LOGFILE") lines)"

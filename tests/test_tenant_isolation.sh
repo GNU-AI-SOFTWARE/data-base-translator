@@ -40,20 +40,53 @@ TESTCONN="$CONNINFO"
 say "test_tenant_isolation: using database from DB_CONNINFO=$CONNINFO"
 
 # Helper: run a query as a specific tenant (SET app.tenant_id then query)
+# Uses a non-superuser role because superusers bypass RLS in PostgreSQL.
+# Extract host/dbname from CONNINFO for the tenant role connections.
+PGHOST=$(echo "$CONNINFO" | sed -n 's/.*host=\([^ ]*\).*/\1/p'); PGHOST=${PGHOST:-127.0.0.1}
+PGDATABASE=$(echo "$CONNINFO" | sed -n 's/.*dbname=\([^ ]*\).*/\1/p'); PGDATABASE=${PGDATABASE:-gnuai}
 as_tenant() {
     tenant_id=$1; query=$2
-    psql "$TESTCONN" -tAc "SET app.tenant_id = '$tenant_id'; $query" 2>/dev/null | tail -1
+    PGPASSWORD=testpass psql -h "$PGHOST" -U "tenant_t$tenant_id" -d "$PGDATABASE" \
+        -tAc "SET app.tenant_id = '$tenant_id'; $query" 2>/dev/null | tail -1
 }
 
+# Create non-superuser test roles (superusers bypass RLS!)
+setup_test_roles() {
+    psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
+DO $do$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'tenant_t1') THEN
+        CREATE ROLE tenant_t1 LOGIN PASSWORD 'testpass';
+    ELSE
+        ALTER ROLE tenant_t1 WITH PASSWORD 'testpass';
+    END IF;
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'tenant_t2') THEN
+        CREATE ROLE tenant_t2 LOGIN PASSWORD 'testpass';
+    ELSE
+        ALTER ROLE tenant_t2 WITH PASSWORD 'testpass';
+    END IF;
+END $do$;
+GRANT USAGE ON SCHEMA public TO tenant_t1, tenant_t2;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO tenant_t1, tenant_t2;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO tenant_t1, tenant_t2;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO tenant_t1, tenant_t2;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO tenant_t1, tenant_t2;
+SQL
+}
 
 cleanup() {
-    # Remove test tenants and their data
+    # Remove test data
     psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
 DELETE FROM tenant_quotas WHERE tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
 DELETE FROM tenants WHERE uid IN (1001, 1002);
-DELETE FROM runs WHERE tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
-DELETE FROM training_data WHERE source_url LIKE '%tenant-test%';
-DELETE FROM models WHERE name LIKE '%tenant-test%';
+DELETE FROM runs WHERE tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002)) OR descriptor LIKE '%evil%' OR descriptor LIKE '%{"i%';
+DELETE FROM training_data WHERE source_url LIKE '%example.com%' OR source_url LIKE '%tenant-test%';
+DELETE FROM models WHERE name LIKE '%tenant-test%' OR name LIKE '%-model';
+SQL
+    # Drop test roles
+    psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
+DROP ROLE IF EXISTS tenant_t1;
+DROP ROLE IF EXISTS tenant_t2;
 SQL
 }
 trap cleanup EXIT
@@ -64,6 +97,10 @@ psql "$TESTCONN" -f "$HERE/../schema.sql" >/dev/null 2>&1 || {
     fail "schema.sql failed to apply"
     exit 1
 }
+
+# Create non-superuser test roles (superusers bypass RLS)
+say "test_tenant_isolation: creating non-superuser test roles..."
+setup_test_roles
 
 # --- 2. Verify tenant tables exist ---------------------------------------
 say "test_tenant_isolation: checking tenants table..."
@@ -184,7 +221,7 @@ ALICE_QUOTA_FULL=$(as_tenant 1 "SELECT CASE WHEN (SELECT COUNT(*) FROM runs WHER
 
 # --- 8. Test that tenant_write policy blocks cross-tenant writes ----------
 say "test_tenant_isolation: testing write isolation..."
-CROSS_WRITE=$(psql "$TESTCONN" -tAc "
+CROSS_WRITE=$(PGPASSWORD=testpass psql -h "$PGHOST" -U tenant_t1 -d "$PGDATABASE" -tAc "
 SET app.tenant_id = '1';
 INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{\"evil\":true}', 'majority', 2) RETURNING id;" 2>&1)
 # This should fail with RLS policy violation
