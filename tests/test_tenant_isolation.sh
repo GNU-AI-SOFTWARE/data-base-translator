@@ -39,14 +39,15 @@ fi
 TESTCONN="$CONNINFO"
 say "test_tenant_isolation: using database from DB_CONNINFO=$CONNINFO"
 
-# Helper: run a query as a specific tenant (SET app.tenant_id then query)
+# Helper: run a query as a specific tenant role (SET app.tenant_id then query)
 # Uses a non-superuser role because superusers bypass RLS in PostgreSQL.
 # Extract host/dbname from CONNINFO for the tenant role connections.
+# Args: role_suffix (1=alice, 2=bob), tenant_id (app.tenant_id), query
 PGHOST=$(echo "$CONNINFO" | sed -n 's/.*host=\([^ ]*\).*/\1/p'); PGHOST=${PGHOST:-127.0.0.1}
 PGDATABASE=$(echo "$CONNINFO" | sed -n 's/.*dbname=\([^ ]*\).*/\1/p'); PGDATABASE=${PGDATABASE:-gnuai}
 as_tenant() {
-    tenant_id=$1; query=$2
-    PGPASSWORD=testpass psql -h "$PGHOST" -U "tenant_t$tenant_id" -d "$PGDATABASE" \
+    role_suffix=$1; tenant_id=$2; query=$3
+    PGPASSWORD=testpass psql -h "$PGHOST" -U "tenant_t$role_suffix" -d "$PGDATABASE" \
         -tAc "SET app.tenant_id = '$tenant_id'; $query" 2>/dev/null | tail -1
 }
 
@@ -125,11 +126,11 @@ done
 
 # --- 5. Insert two tenants and their data ---------------------------------
 say "test_tenant_isolation: creating tenants 1001 and 1002..."
-# Clean any stale test data from previous runs first
+# Clean ALL stale test data from previous runs (match by content pattern, not tenant_id)
 psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
-DELETE FROM runs WHERE descriptor LIKE '%evil%' OR descriptor LIKE '%{"i%' OR descriptor LIKE '%instances%' OR tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
-DELETE FROM training_data WHERE source_url LIKE '%example.com%';
-DELETE FROM models WHERE name LIKE '%-model';
+DELETE FROM runs WHERE descriptor LIKE '%evil%' OR descriptor LIKE '%{"i%' OR descriptor LIKE '%instances%';
+DELETE FROM training_data WHERE source_url LIKE '%example.com%' OR source_url LIKE '%tenant-test%';
+DELETE FROM models WHERE name LIKE '%-model' OR name LIKE '%tenant-test%';
 DELETE FROM tenant_quotas WHERE tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
 DELETE FROM tenants WHERE uid IN (1001, 1002);
 SQL
@@ -145,23 +146,27 @@ ALTER TABLE eval_runs DISABLE ROW LEVEL SECURITY;
 SQL
 psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
 INSERT INTO tenants (uid, name) VALUES (1001, 'alice'), (1002, 'bob');
--- Get tenant ids
--- tenant 1001 -> id 1, tenant 1002 -> id 2 (serial)
+SQL
+# Get the actual tenant IDs assigned by the serial
+TID_ALICE=$(psql "$TESTCONN" -tAc "SELECT id FROM tenants WHERE uid = 1001;" 2>/dev/null | tail -1)
+TID_BOB=$(psql "$TESTCONN" -tAc "SELECT id FROM tenants WHERE uid = 1002;" 2>/dev/null | tail -1)
+say "  tenant IDs: alice=$TID_ALICE bob=$TID_BOB"
+psql "$TESTCONN" >/dev/null 2>&1 <<SQL
 INSERT INTO tenant_quotas (tenant_id, max_models, max_runs, max_training_mb)
-VALUES (1, 2, 3, 10), (2, 5, 10, 100);
+VALUES ($TID_ALICE, 2, 3, 10), ($TID_BOB, 5, 10, 100);
 
--- Data for tenant 1 (alice)
-INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{"instances": 2}', 'majority', 1);
+-- Data for tenant alice
+INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{"instances": 2}', 'majority', $TID_ALICE);
 INSERT INTO training_data (source_url, content, checksum, tenant_id) VALUES
-  ('http://alice.example.com/page1', 'alice secret data 1', repeat('a', 64), 1),
-  ('http://alice.example.com/page2', 'alice secret data 2', repeat('b', 64), 1);
-INSERT INTO models (name, version, payload, tenant_id) VALUES ('alice-model', 1, 'deadbeef', 1);
+  ('http://alice.example.com/page1', 'alice secret data 1', repeat('a', 64), $TID_ALICE),
+  ('http://alice.example.com/page2', 'alice secret data 2', repeat('b', 64), $TID_ALICE);
+INSERT INTO models (name, version, payload, tenant_id) VALUES ('alice-model', 1, 'deadbeef', $TID_ALICE);
 
--- Data for tenant 2 (bob)
-INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{"instances": 4}', 'weighted', 2);
+-- Data for tenant bob
+INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{"instances": 4}', 'weighted', $TID_BOB);
 INSERT INTO training_data (source_url, content, checksum, tenant_id) VALUES
-  ('http://bob.example.com/page1', 'bob secret data 1', repeat('c', 64), 2);
-INSERT INTO models (name, version, payload, tenant_id) VALUES ('bob-model', 1, 'cafebabe', 2);
+  ('http://bob.example.com/page1', 'bob secret data 1', repeat('c', 64), $TID_BOB);
+INSERT INTO models (name, version, payload, tenant_id) VALUES ('bob-model', 1, 'cafebabe', $TID_BOB);
 SQL
 
 # --- 6. Enable RLS and test isolation -------------------------------------
@@ -188,50 +193,50 @@ SQL
 
 # Create a tenant role for alice (uid 1001 -> tenant id 1)
 say "test_tenant_isolation: testing RLS as tenant alice (id 1)..."
-ALICE_RUNS=$(as_tenant 1 "SELECT COUNT(*) FROM runs WHERE tenant_id = 1;")
+ALICE_RUNS=$(as_tenant 1 $TID_ALICE "SELECT COUNT(*) FROM runs WHERE tenant_id = $TID_ALICE;")
 [ "$ALICE_RUNS" = "1" ] || fail "alice should see 1 run, saw: $ALICE_RUNS"
 
-ALICE_CANNOT_SEE_BOB=$(as_tenant 1 "SELECT COUNT(*) FROM runs WHERE tenant_id = 2;")
+ALICE_CANNOT_SEE_BOB=$(as_tenant 1 $TID_ALICE "SELECT COUNT(*) FROM runs WHERE tenant_id = $TID_BOB;")
 [ "$ALICE_CANNOT_SEE_BOB" = "0" ] || fail "alice must NOT see bob's runs (RLS leak!)"
 
-ALICE_CANNOT_SEE_BOB_TRAINING=$(as_tenant 1 "SELECT COUNT(*) FROM training_data WHERE content LIKE 'bob%';")
+ALICE_CANNOT_SEE_BOB_TRAINING=$(as_tenant 1 $TID_ALICE "SELECT COUNT(*) FROM training_data WHERE content LIKE 'bob%';")
 [ "$ALICE_CANNOT_SEE_BOB_TRAINING" = "0" ] || fail "alice must NOT see bob's training data (RLS leak!)"
 
-ALICE_CANNOT_SEE_BOB_MODELS=$(as_tenant 1 "SELECT COUNT(*) FROM models WHERE name LIKE 'bob%';")
+ALICE_CANNOT_SEE_BOB_MODELS=$(as_tenant 1 $TID_ALICE "SELECT COUNT(*) FROM models WHERE name LIKE 'bob%';")
 [ "$ALICE_CANNOT_SEE_BOB_MODELS" = "0" ] || fail "alice must NOT see bob's models (RLS leak!)"
 
 # Bob cannot see alice's data either
 say "test_tenant_isolation: testing RLS as tenant bob (id 2)..."
-BOB_CANNOT_SEE_ALICE=$(as_tenant 2 "SELECT COUNT(*) FROM training_data WHERE content LIKE 'alice%';")
+BOB_CANNOT_SEE_ALICE=$(as_tenant 2 $TID_BOB "SELECT COUNT(*) FROM training_data WHERE content LIKE 'alice%';")
 [ "$BOB_CANNOT_SEE_ALICE" = "0" ] || fail "bob must NOT see alice's training data (RLS leak!)"
 
-BOB_RUNS=$(as_tenant 2 "SELECT COUNT(*) FROM runs WHERE tenant_id = 2;")
+BOB_RUNS=$(as_tenant 2 $TID_BOB "SELECT COUNT(*) FROM runs WHERE tenant_id = $TID_BOB;")
 [ "$BOB_RUNS" = "1" ] || fail "bob should see 1 run, saw: $BOB_RUNS"
 
 # --- 7. Test quota enforcement --------------------------------------------
 say "test_tenant_isolation: testing quota enforcement..."
 # Alice has max_runs=3, already has 1 run. Insert 2 more (ok), then 1 more (should fail at app level)
 # We test the quota function directly via SQL
-ALICE_QUOTA_CHECK=$(as_tenant 1 "SELECT CASE WHEN (SELECT COUNT(*) FROM runs WHERE tenant_id = 1) >= (SELECT max_runs FROM tenant_quotas q JOIN tenants t ON t.id=q.tenant_id WHERE t.uid = 1001) THEN 'blocked' ELSE 'allowed' END;")
+ALICE_QUOTA_CHECK=$(as_tenant 1 $TID_ALICE "SELECT CASE WHEN (SELECT COUNT(*) FROM runs WHERE tenant_id = $TID_ALICE) >= (SELECT max_runs FROM tenant_quotas q JOIN tenants t ON t.id=q.tenant_id WHERE t.uid = 1001) THEN 'blocked' ELSE 'allowed' END;")
 # Alice has 1 run, max 3 -> should be 'allowed'
 [ "$ALICE_QUOTA_CHECK" = "allowed" ] || fail "alice with 1/3 runs should be allowed, got: $ALICE_QUOTA_CHECK"
 
 # Fill alice up to the limit (3 runs total) — disable RLS for this setup
-psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
+psql "$TESTCONN" >/dev/null 2>&1 <<SQL
 ALTER TABLE runs DISABLE ROW LEVEL SECURITY;
-INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{"i":2}', 'majority', 1);
-INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{"i":3}', 'majority', 1);
+INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{"i":2}', 'majority', $TID_ALICE);
+INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{"i":3}', 'majority', $TID_ALICE);
 ALTER TABLE runs ENABLE ROW LEVEL SECURITY;
 SQL
 
-ALICE_QUOTA_FULL=$(as_tenant 1 "SELECT CASE WHEN (SELECT COUNT(*) FROM runs WHERE tenant_id = 1) >= (SELECT max_runs FROM tenant_quotas q JOIN tenants t ON t.id=q.tenant_id WHERE t.uid = 1001) THEN 'blocked' ELSE 'allowed' END;")
+ALICE_QUOTA_FULL=$(as_tenant 1 $TID_ALICE "SELECT CASE WHEN (SELECT COUNT(*) FROM runs WHERE tenant_id = $TID_ALICE) >= (SELECT max_runs FROM tenant_quotas q JOIN tenants t ON t.id=q.tenant_id WHERE t.uid = 1001) THEN 'blocked' ELSE 'allowed' END;")
 [ "$ALICE_QUOTA_FULL" = "blocked" ] || fail "alice at 3/3 runs should be blocked, got: $ALICE_QUOTA_FULL"
 
 # --- 8. Test that tenant_write policy blocks cross-tenant writes ----------
 say "test_tenant_isolation: testing write isolation..."
 CROSS_WRITE=$(PGPASSWORD=testpass psql -h "$PGHOST" -U tenant_t1 -d "$PGDATABASE" -tAc "
-SET app.tenant_id = '1';
-INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{\"evil\":true}', 'majority', 2) RETURNING id;" 2>&1)
+SET app.tenant_id = '$TID_ALICE';
+INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{\"evil\":true}', 'majority', $TID_BOB) RETURNING id;" 2>&1)
 # This should fail with RLS policy violation
 echo "$CROSS_WRITE" | grep -qi 'violates row-level security\|new row violates\|ERROR' && say "  cross-tenant write correctly blocked" || fail "cross-tenant write was NOT blocked: $CROSS_WRITE"
 
