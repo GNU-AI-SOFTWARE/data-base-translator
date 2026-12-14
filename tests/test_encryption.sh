@@ -118,15 +118,23 @@ if [ -n "$API_BIN" ] && [ -x "$API_BIN" ]; then
     "$HERE/../../httpfs-translator/scripts/generate-certs.sh" "$CERTDIR" localhost >/dev/null 2>&1 || true
 
     if [ -f "$CERTDIR/server.crt" ]; then
+        # Kill any stale process on the port
+        pkill -f "gnuai-api.*18443" 2>/dev/null || true
+        sleep 0.5
         "$API_BIN" --port 18443 --tls --cert "$CERTDIR/server.crt" --key "$CERTDIR/server.key" \
-                   --orchestrate /tmp/nonexistent --db /tmp/nonexistent >/dev/null 2>&1 &
+                   --orchestrate /tmp/nonexistent --db /tmp/nonexistent >/tmp/tls-test-api.log 2>&1 &
         API_PID=$!
-        sleep 1
-
-        # HTTPS should work
-        HTTPS_RESP=$(curl -k -s --max-time 3 https://127.0.0.1:18443/health 2>/dev/null || true)
+        # Wait for the API to be ready (up to 5s)
+        HTTPS_RESP=""
+        i=0
+        while [ $i -lt 10 ]; do
+            HTTPS_RESP=$(curl -k -s --max-time 2 https://127.0.0.1:18443/health 2>/dev/null || true)
+            [ -n "$HTTPS_RESP" ] && break
+            sleep 0.5
+            i=$((i + 1))
+        done
         echo "$HTTPS_RESP" | grep -q '"status"' && say "  ✅ HTTPS works: $HTTPS_RESP" \
-            || fail "HTTPS request failed (got: '$HTTPS_RESP')"
+            || fail "HTTPS request failed (got: '$HTTPS_RESP', log: $(tail -1 /tmp/tls-test-api.log 2>/dev/null))"
 
         # Plain HTTP to TLS port should fail
         HTTP_RESP=$(curl -s --max-time 2 http://127.0.0.1:18443/health 2>/dev/null || true)
