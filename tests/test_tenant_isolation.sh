@@ -75,13 +75,13 @@ SQL
 }
 
 cleanup() {
-    # Remove test data
+    # Remove test data — delete child rows FIRST (before tenants, so the subquery still works)
     psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
+DELETE FROM runs WHERE descriptor LIKE '%{"i%' OR descriptor LIKE '%evil%' OR descriptor LIKE '%instances%' OR tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
+DELETE FROM training_data WHERE source_url LIKE '%example.com%' OR source_url LIKE '%tenant-test%';
+DELETE FROM models WHERE name LIKE '%-model' OR name LIKE '%tenant-test%';
 DELETE FROM tenant_quotas WHERE tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
 DELETE FROM tenants WHERE uid IN (1001, 1002);
-DELETE FROM runs WHERE tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002)) OR descriptor LIKE '%evil%' OR descriptor LIKE '%{"i%';
-DELETE FROM training_data WHERE source_url LIKE '%example.com%' OR source_url LIKE '%tenant-test%';
-DELETE FROM models WHERE name LIKE '%tenant-test%' OR name LIKE '%-model';
 SQL
     # Drop test roles
     psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
@@ -125,6 +125,14 @@ done
 
 # --- 5. Insert two tenants and their data ---------------------------------
 say "test_tenant_isolation: creating tenants 1001 and 1002..."
+# Clean any stale test data from previous runs first
+psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
+DELETE FROM runs WHERE descriptor LIKE '%evil%' OR descriptor LIKE '%{"i%' OR descriptor LIKE '%instances%' OR tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
+DELETE FROM training_data WHERE source_url LIKE '%example.com%';
+DELETE FROM models WHERE name LIKE '%-model';
+DELETE FROM tenant_quotas WHERE tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
+DELETE FROM tenants WHERE uid IN (1001, 1002);
+SQL
 # Disable RLS for setup (we are the table owner; FORCE RLS blocks us too)
 psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
 ALTER TABLE runs DISABLE ROW LEVEL SECURITY;
