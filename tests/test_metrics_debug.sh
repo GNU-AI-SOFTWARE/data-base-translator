@@ -17,7 +17,7 @@
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
-BINARY="${1:-$HERE/../src/db-translator}"
+BINARY="${1:-$HERE/../src/db-translator-repl}"
 CONNINFO="${DB_CONNINFO:-dbname=gnuai host=127.0.0.1 user=gnuai password=gnuai}"
 FAIL=0
 
