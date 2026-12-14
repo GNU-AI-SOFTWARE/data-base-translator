@@ -78,7 +78,7 @@ SQL
 cleanup() {
     # Remove test data — delete child rows FIRST (before tenants, so the subquery still works)
     psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
-DELETE FROM runs WHERE descriptor LIKE '%{"i%' OR descriptor LIKE '%evil%' OR descriptor LIKE '%instances%' OR tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
+DELETE FROM runs WHERE descriptor::text LIKE '%{"i%' OR descriptor::text LIKE '%evil%' OR descriptor::text LIKE '%instances%' OR tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
 DELETE FROM training_data WHERE source_url LIKE '%example.com%' OR source_url LIKE '%tenant-test%';
 DELETE FROM models WHERE name LIKE '%-model' OR name LIKE '%tenant-test%';
 DELETE FROM tenant_quotas WHERE tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
@@ -128,7 +128,7 @@ done
 say "test_tenant_isolation: creating tenants 1001 and 1002..."
 # Clean ALL stale test data from previous runs (match by content pattern, not tenant_id)
 psql "$TESTCONN" >/dev/null 2>&1 <<'SQL'
-DELETE FROM runs WHERE descriptor LIKE '%evil%' OR descriptor LIKE '%{"i%' OR descriptor LIKE '%instances%';
+DELETE FROM runs WHERE descriptor::text LIKE '%evil%' OR descriptor::text LIKE '%{"i%' OR descriptor::text LIKE '%instances%';
 DELETE FROM training_data WHERE source_url LIKE '%example.com%' OR source_url LIKE '%tenant-test%';
 DELETE FROM models WHERE name LIKE '%-model' OR name LIKE '%tenant-test%';
 DELETE FROM tenant_quotas WHERE tenant_id IN (SELECT id FROM tenants WHERE uid IN (1001, 1002));
