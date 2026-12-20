@@ -45,12 +45,14 @@ static struct
     bool    prepared;          /* statements ready on this connection */
     bool    schema_ok;        /* DDL applied on this connection */
     char    conninfo[512];
-    long    tenant_id;        /* phase 9.2: current tenant (0 = system/none) */
+    long    tenant_id;        /* phase 9.2: current tenant UID (0 = system/none) */
+    long    tenant_row_id;    /* tenants.id of that UID (0 = system tenant) */
     bool    tenant_registered; /* tenant row exists in tenants table */
   } pg =
   {
     .conninfo = "dbname=gnuai",
     .tenant_id = 0,
+    .tenant_row_id = 0,
     .tenant_registered = false,
   };
 
@@ -63,6 +65,7 @@ void
 dbt_storage_set_tenant (long uid)
 {
   pg.tenant_id = uid;
+  pg.tenant_row_id = 0;
   pg.tenant_registered = false;
 }
 
@@ -104,6 +107,7 @@ register_tenant (void)
       && PQntuples (res) > 0)
     {
       tid = atol (PQgetvalue (res, 0, 0));
+      pg.tenant_row_id = tid;
       pg.tenant_registered = true;
     }
   if (res != NULL)
@@ -440,7 +444,7 @@ quota_allows (const char *table_name)
             " FROM tenant_quotas q"
             " JOIN tenants t ON t.id = q.tenant_id"
             " WHERE t.uid = %ld",
-            table_name, pg.tenant_id, pg.tenant_id, pg.tenant_id);
+            table_name, pg.tenant_row_id, pg.tenant_row_id, pg.tenant_id);
 
   res = PQexec (pg.conn, sql);
   if (res != NULL && PQresultStatus (res) == PGRES_TUPLES_OK
@@ -604,7 +608,7 @@ pg_insert_runs (const struct dbt_row_runs *row, long long *id)
 
   if (pg.tenant_id != 0)
     {
-      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_id);
+      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_row_id);
       values[3] = tenant_buf;
     }
 
@@ -647,7 +651,7 @@ pg_insert_run_instances (const struct dbt_row_instances *row,
   values[7] = NULL;
   if (pg.tenant_id != 0)
     {
-      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_id);
+      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_row_id);
       values[7] = tenant_buf;
     }
 
@@ -677,7 +681,7 @@ pg_insert_training_data (const struct dbt_row_training *row,
   values[4] = NULL;
   if (pg.tenant_id != 0)
     {
-      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_id);
+      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_row_id);
       values[4] = tenant_buf;
     }
 
@@ -1053,7 +1057,7 @@ pg_insert_model (const struct dbt_row_model *row, long long *id)
   values[3] = NULL;
   if (pg.tenant_id != 0)
     {
-      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_id);
+      snprintf (tenant_buf, sizeof tenant_buf, "%ld", pg.tenant_row_id);
       values[3] = tenant_buf;
     }
   return exec_prepared_id (STMT_INS_MODEL, values, lengths, 4, id);
