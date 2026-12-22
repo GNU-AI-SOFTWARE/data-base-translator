@@ -1700,8 +1700,11 @@ dbt_parse (const char *line, size_t len,
         }
       if (!req->sel_has_limit)
         req->sel_limit = 1024;      /* default row cap of a select */
-      if (req->sel_limit > 4096)
-        req->sel_limit = 4096;
+      /* P0-1 (review .opencore 2026-12-22): the 4096 cap hid all recently
+       * ingested training rows (conv data starts at id > 77k) from /reply.
+       * Raise the ceiling to 1M rows; storage_pg paginates internally. */
+      if (req->sel_limit > 1000000)
+        req->sel_limit = 1000000;
       req->kind = DBT_REQ_SELECT;
       return;
     }
