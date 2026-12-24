@@ -437,6 +437,15 @@ unavailable (void)
   return DBT_ST_TRANSPORT;
 }
 
+/* Multi-tenant is a libpq-backend concept; without the driver the
+ * tenant is a no-op (single in-memory tenant), so the repl build
+ * still links and runs. */
+void
+dbt_storage_set_tenant (long uid)
+{
+  (void) uid;
+}
+
 #endif /* !HAVE_LIBPQ */
 
 /* ---------------------------------------------------------------------
