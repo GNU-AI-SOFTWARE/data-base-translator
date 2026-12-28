@@ -67,7 +67,21 @@ the node stays readable, each write retries the connection.
 # echo '{"table": "training_data", "row": {"source_url": "…", "content": "…", "checksum": "<the same>"}}' | tee /db
 # cat /db
 {"duplicate": 1}
+
+# echo '{"command": "spec", "name": "r7rs"}' | tee /db
+# cat /db
+{"command": "spec", "spec": "r7rs", "version": "dev", "url": "https://standards.scheme.org/official/r7rs.pdf", ...}
 ```
+
+`{"command": "spec", "name": "r7rs"}` serves an embedded reference
+standard (version de developpement) archived under
+`docs/standards/<name>/` in the GNU AI repo — for `r7rs`, the R7RS
+report of the Scheme language with **all** its features as documented by
+<https://docs.scheme.org/>: URL canonique
+<https://standards.scheme.org/official/r7rs.pdf>, sha256, the 16 R7RS
+standard libraries, the 75 SRFI (srfi-0…srfi-175 with their `(srfi N)`
+library names) and the 5 books of docs.scheme.org.  Unknown name →
+`{"invalid": "spec"}`; missing `"name"` → `{"invalid": "name"}`.
 
 `read` serves the response to the last completed instruction with one
 cursor per reader; at mount (or after `{"status": true}`) it serves
@@ -75,6 +89,18 @@ the status line. Expected constraints are statuses (`duplicate`,
 `invalid`), only the transport layer fails as `EIO`. The complete
 line protocol — fields per table, reason tokens, limits — is
 specified in [SPEC.md](SPEC.md).
+
+### Scheme syntax (R7RS S-expressions)
+
+A line starting with `(` is read as a **Scheme S-expression** — same
+commands and keyword names with the `#:keyword` prefix, same JSON
+answers (`src/scheme.c`):
+
+```scheme
+(status)
+(spec #:name "r7rs")
+(curate #:min_len 16 #:max_len 65536 #:round 4)
+```
 
 ## Verification mode (any POSIX system)
 

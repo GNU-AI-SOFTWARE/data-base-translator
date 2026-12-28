@@ -332,6 +332,13 @@ ops_process_line (const char *line, size_t len)
     case DBT_REQ_CURATE:
       return ops_do_curate (&req);
 
+    case DBT_REQ_SPEC:
+      /* Embedded reference standard (version dev), e.g. R7RS for
+       * Scheme: read-only, answered from the contract layer. */
+      set_response (dbt_response_spec (ops_slot, sizeof ops_slot,
+                                        req.spec_name));
+      return 0;
+
     case DBT_REQ_INSERT:
       break;
     }

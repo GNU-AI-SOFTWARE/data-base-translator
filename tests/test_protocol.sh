@@ -101,6 +101,55 @@ if printf '%s' "$OUT" | grep -q '"libpq": false'; then
     rm -f /tmp/dbt_stderr.$$
 fi
 
+# --- 6. The spec command serves the embedded reference standards ----
+# {"command": "spec", "name": "r7rs"} answers the R7RS report of the
+# Scheme language (version de developpement) archived under
+# docs/standards/r7rs/ in the GNU AI repo.
+OUT=$(printf '%s\n' '{"command": "spec", "name": "r7rs"}' | "$BINARY" 2>/dev/null)
+printf '%s' "$OUT" | grep -q '"command": "spec"' \
+    || fail "spec must answer with the command field: $OUT"
+printf '%s' "$OUT" | grep -q '"spec": "r7rs"' \
+    || fail "spec must answer with the r7rs name: $OUT"
+printf '%s' "$OUT" | grep -q '"version": "dev"' \
+    || fail "spec must carry the dev version: $OUT"
+printf '%s' "$OUT" | grep -q 'standards.scheme.org/official/r7rs.pdf' \
+    || fail "spec must carry the canonical R7RS url: $OUT"
+printf '%s' "$OUT" | grep -q '"(scheme base)"' \
+    || fail "spec must list the R7RS standard libraries: $OUT"
+printf '%s' "$OUT" | grep -q '"srfi_count": 75' \
+    || fail "spec must count the 75 SRFI of docs.scheme.org: $OUT"
+printf '%s' "$OUT" | grep -q 'https://docs.scheme.org/' \
+    || fail "spec must reference https://docs.scheme.org/: $OUT"
+
+OUT=$(printf '%s\n' '{"command": "spec"}' | "$BINARY" 2>/dev/null)
+printf '%s' "$OUT" | grep -q '{"invalid": "name"}' \
+    || fail "spec without a name must answer invalid name: $OUT"
+
+OUT=$(printf '%s\n' '{"command": "spec", "name": "r8rs"}' | "$BINARY" 2>/dev/null)
+printf '%s' "$OUT" | grep -q '{"invalid": "spec"}' \
+    || fail "an unknown spec must answer invalid spec: $OUT"
+
+# --- 7. The same instructions in Scheme syntax (R7RS) -----------------
+# A line starting with '(' is a S-expression: same commands, same
+# keyword names with '#:', same JSON answers.
+OUT=$(printf '%s\n' '(status)' | "$BINARY" 2>/dev/null)
+printf '%s' "$OUT" | grep -q '^{"connected":' \
+    || fail "scheme (status) must answer the status line: $OUT"
+
+OUT=$(printf '%s\n' '(spec #:name "r7rs")' | "$BINARY" 2>/dev/null)
+printf '%s' "$OUT" | grep -q '"command": "spec"' \
+    || fail "scheme (spec #:name \"r7rs\") must serve r7rs: $OUT"
+printf '%s' "$OUT" | grep -q '"srfi_count": 75' \
+    || fail "scheme spec must carry all the scheme features: $OUT"
+
+OUT=$(printf '%s\n' '(spec)' | "$BINARY" 2>/dev/null)
+printf '%s' "$OUT" | grep -q '{"invalid": "name"}' \
+    || fail "scheme (spec) without name must answer invalid name: $OUT"
+
+OUT=$(printf '%s\n' '(bogus 1)' | "$BINARY" 2>/dev/null)
+printf '%s' "$OUT" | grep -q '{"invalid": "command"}' \
+    || fail "scheme unknown command must answer invalid command: $OUT"
+
 if [ "$FAIL" = 0 ]; then
     say "test_protocol: OK"
     exit 0

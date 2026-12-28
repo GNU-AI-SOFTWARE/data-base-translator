@@ -41,6 +41,9 @@ enum dbt_kind
     DBT_REQ_STATUS,        /* {"status": true} */
     DBT_REQ_SELECT,        /* {"select": ..., "where": {...}, "limit": n} */
     DBT_REQ_CURATE,        /* {"command": "curate", ...} — phase 7.2 */
+    DBT_REQ_SPEC,          /* {"command": "spec", "name": "r7rs"} — reference */
+                           /*  standard embarquee (version dev), ex. le  */
+                           /*  R7RS du langage Scheme                      */
   };
 
 /* --- Tables addressable in phase 1 ---------------------------------- */
@@ -189,7 +192,11 @@ struct dbt_request
      * the parser: min_len 16, max_len 65536, max_per_source 0
      * (unlimited), round 4 significant digits for the semantic
      * checksum. */
-    const char      *command;          /* always "curate" when set */
+    const char      *command;          /* "curate" or "spec" when set */
+    /* DBT_REQ_SPEC: {"command": "spec", "name": "r7rs"} — the name
+     * references the parse arena and is required. */
+    const char      *spec_name;
+    bool             has_spec_name;
     bool             cur_has_min_len;
     long             cur_min_len;
     bool             cur_has_max_len;
@@ -229,6 +236,9 @@ size_t dbt_response_curate (char *buf, size_t cap, long long dataset_id,
                             long dropped_balance);
 size_t dbt_response_select (char *buf, size_t cap,
                             const char *rows_json, long count);
+/* {"command": "spec", "name": "r7rs", ...} — embedded reference
+ * standard (version dev): identity + scope of the document. */
+size_t dbt_response_spec (char *buf, size_t cap, const char *name);
 
 /* Append one field `"key": number` to a JSON object being built at
  * BUF (used by the status line in ops.c); returns the new length. */

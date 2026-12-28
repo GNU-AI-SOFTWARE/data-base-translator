@@ -35,6 +35,8 @@
  * ---------------------------------------------------------------------
  */
 #include "contract.h"
+#include "spec_data.h"
+#include "scheme.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1250,7 +1252,16 @@ dbt_parse (const char *line, size_t len,
   sc.scratch_len = 0;
   sc.err = 0;
 
-  /* The line must be exactly one JSON object. */
+  /* The line must be exactly one JSON object — or one Scheme
+   * S-expression (syntaxe R7RS) starting with '(': same commands,
+   * same keyword names with the '#:' prefix. */
+  skip_ws (&sc);
+  if (peek (&sc) == '(')
+    {
+      int r = dbt_parse_scheme (line, len, scratch, scratch_cap, req);
+      if (r != 0)
+        return;                     /* 1 = parsed, -1 = invalid filled */
+    }
   skip_ws (&sc);
   if (peek (&sc) != '{')
     return;
@@ -1342,8 +1353,9 @@ dbt_parse (const char *line, size_t len,
         }
       else if (strncmp (key, "command", 8) == 0)
         {
-          /* Phase 7.2: {"command": "curate", ...}.  Only "curate" is
-           * defined; anything else is a contract violation. */
+          /* {"command": "curate", ...} (phase 7.2) and {"command":
+           * "spec", "name": ...} (embedded reference standard, version
+           * dev).  Anything else is a contract violation. */
           size_t l = 0;
 
           command = parse_string (&sc, &l);
@@ -1352,13 +1364,28 @@ dbt_parse (const char *line, size_t len,
               req->invalid = DBT_INVALID_JSON;
               return;
             }
-          if (l != 6 || memcmp (command, "curate", 6) != 0)
+          if ((l != 6 || memcmp (command, "curate", 6) != 0)
+              && (l != 4 || memcmp (command, "spec", 4) != 0))
             {
               req->invalid = DBT_INVALID_VALUE;
               strcpy (req->invalid_detail, "command");
               return;
             }
           req->command = command;
+        }
+      else if (strncmp (key, "name", 5) == 0)
+        {
+          /* {"command": "spec", "name": "r7rs"} — the name references
+           * the parse arena; validated once the command is known. */
+          size_t l = 0;
+
+          req->spec_name = parse_string (&sc, &l);
+          if (req->spec_name == NULL)
+            {
+              req->invalid = DBT_INVALID_JSON;
+              return;
+            }
+          req->has_spec_name = true;
         }
       else if (strncmp (key, "min_len", 8) == 0
                || strncmp (key, "max_len", 8) == 0
@@ -1562,12 +1589,31 @@ dbt_parse (const char *line, size_t len,
 
   if (command != NULL)
     {
-      /* {"command": "curate"} is exclusive: no table/row/status/
-       * select may ride along. */
+      /* {"command": "curate"} / {"command": "spec"} are exclusive: no
+       * table/row/status/select may ride along. */
       if (have_row || have_status || have_select || table_name != NULL)
         {
           req->invalid = DBT_INVALID_KEY;
           strcpy (req->invalid_detail, "command");
+          return;
+        }
+      if (strcmp (command, "spec") == 0)
+        {
+          /* {"command": "spec"} requires its "name". */
+          if (!req->has_spec_name)
+            {
+              req->invalid = DBT_INVALID_FIELD;
+              strcpy (req->invalid_detail, "name");
+              return;
+            }
+          req->kind = DBT_REQ_SPEC;
+          return;
+        }
+      if (req->has_spec_name)
+        {
+          /* "name" is only meaningful for the spec command. */
+          req->invalid = DBT_INVALID_KEY;
+          strcpy (req->invalid_detail, "name");
           return;
         }
       if (!req->cur_has_min_len)
@@ -1902,6 +1948,25 @@ dbt_response_curate (char *buf, size_t cap, long long dataset_id,
                     dropped_dup, dropped_balance);
 
   return n < 0 || (size_t) n >= cap ? 0 : (size_t) n;
+}
+
+size_t
+dbt_response_spec (char *buf, size_t cap, const char *name)
+{
+  /* Same embedded reference as /orchestrate's spec command: the R7RS
+   * report of the Scheme language (version de developpement) with ALL
+   * the features documented by https://docs.scheme.org/ (75 SRFI,
+   * books) — generated table in src/spec_data.c, from
+   * docs/standards/r7rs/ in the GNU AI repo. */
+  size_t n = 0;
+  const char *r = dbt_spec_response (name, &n);
+
+  if (r == NULL)
+    return dbt_response_invalid (buf, cap, DBT_INVALID_VALUE, "spec");
+  if (n >= cap)
+    return 0;
+  memcpy (buf, r, n);
+  return n;
 }
 
 size_t
