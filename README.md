@@ -74,10 +74,10 @@ the node stays readable, each write retries the connection.
 ```
 
 `{"command": "spec", "name": "lisp"}` serves an embedded reference
-standard (version de developpement) archived under
+standard (dev version) archived under
 `docs/standards/<name>/` in the GNU AI repo — for `r7rs`, the R7RS
 report of the Scheme language with **all** its features as documented by
-<https://docs.scheme.org/>: URL canonique
+<https://docs.scheme.org/>: canonical URL
 <https://standards.scheme.org/official/r7rs.pdf>, sha256, the 16 R7RS
 standard libraries, the 75 SRFI (srfi-0…srfi-175 with their `(srfi N)`
 library names) and the 5 books of docs.scheme.org.  Unknown name →

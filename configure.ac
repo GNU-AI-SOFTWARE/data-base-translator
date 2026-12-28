@@ -17,9 +17,9 @@ AC_PROG_CC
 AM_PROG_AR
 AC_PROG_RANLIB
 
-# Le projet est écrit en C23 ; certains compilateurs nomment encore ce
-# mode « c2x ».  Exiger l'un des deux (même politique que
-# httpfs-translator, pour une pile homogène).
+# The project is written in C23; some compilers still call this
+# mode "c2x".  Require one of the two (same policy as
+# httpfs-translator, for a homogeneous stack).
 AC_CACHE_CHECK([whether the C compiler accepts C23], [dbt_cv_c23], [
   dbt_cv_c23=no
   for dbt_flag in -std=c23 -std=c2x; do
@@ -40,27 +40,27 @@ AC_SUBST([C23_CFLAGS], [$dbt_cv_c23])
 
 AC_CONFIG_HEADERS([config.h])
 
-# --- GNU/Hurd ou non ---------------------------------------------------
-# Le cœur du contrat (contract.c, ops.c, storage.c) est du C23/POSIX
-# pur et se compile partout ; seules la boucle serveur trivfs et
-# l'édition de liens des bibliothèques Hurd sont propres à
-# GNU/Hurd.  Le système hôte décide quelle face est liée :
-#   - gnu*/mach*  : main-hurd.c + trivfs-hooks.c (translator /db) ;
-#   - sinon       : main.c (binaire de vérification sur stdio —
-#                   utile pour `make check` et la compilation
-#                   continue sur les autres POSIX).
+# --- GNU/Hurd or not ----------------------------------------------------
+# The heart of the contract (contract.c, ops.c, storage.c) is pure
+# C23/POSIX and compiles everywhere; only the trivfs server loop and
+# the linking of the Hurd libraries are specific to
+# GNU/Hurd.  The host system decides which face is linked:
+#   - gnu*/mach*  : main-hurd.c + trivfs-hooks.c (/db translator) ;
+#   - otherwise   : main.c (verification binary on stdio —
+#                   useful for `make check` and for continuous
+#                   compilation on the other POSIX systems).
 case "$host_os" in
   gnu*|mach*) hurd_system=yes ;;
   *)          hurd_system=no ;;
 esac
 AM_CONDITIONAL([ON_HURD], [test "x$hurd_system" = xyes])
 
-# libpq est le contrat de ce translator (PLAN.md section 3) : le
-# driver est lié quand il est présent, et HAVE_LIBPQ l'annonce au
-# code.  À l'image de libmicrohttpd dans httpfs-translator,
-# l'absence est un avertissement, pas une erreur : sans driver le
-# binaire reste compilable et testable (statut lisible, écritures
-# en échec de transport), et la pile reste compilable partout.
+# libpq is the contract of this translator (PLAN.md section 3): the
+# driver is linked when present, and HAVE_LIBPQ announces it to the
+# code.  Like libmicrohttpd in httpfs-translator,
+# its absence is a warning, not an error: without a driver the
+# binary stays compilable and testable (readable status, writes
+# failing as transport errors), and the stack stays compilable everywhere.
 PKG_CHECK_MODULES([LIBPQ], [libpq >= 12.0],
                   [have_libpq=yes], [have_libpq=no])
 AM_CONDITIONAL([HAVE_LIBPQ], [test "x$have_libpq" = xyes])

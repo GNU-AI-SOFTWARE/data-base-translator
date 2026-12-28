@@ -4,7 +4,7 @@
 #
 # Phase 9.2 — Multi-tenant isolation test.
 #
-# Acceptance criterion (feuille-de-route phase 9.2):
+# Acceptance criterion (roadmap phase 9.2):
 #   "test d'isolation : un tenant ne lit pas l'autre"
 #
 # This test verifies:

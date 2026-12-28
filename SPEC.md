@@ -8,53 +8,53 @@ General Public License as published by the Free Software Foundation,
 either version 3 of the License, or (at your option) any later version.
 -->
 
-# data-base-translator — SPEC (contrat tel qu'implémenté, phase 1)
+# data-base-translator — SPEC (contract as implemented, phase 1)
 
-Ce document reprend, tel qu'implémenté, le contrat gelé par le
-`PLAN.md` (sections 3.3, 5 phase 0–1 et 6). Il est la référence
-croisée pour `orchestrator-translator` (tables d'orchestration) et
-`inference-translator` (registre de clés SSH, phase 5).
+This document restates, as implemented, the contract frozen by the
+`PLAN.md` (sections 3.3, 5 phases 0–1 and 6). It is the cross-reference
+for `orchestrator-translator` (orchestration tables) and
+`inference-translator` (SSH key registry, phase 5).
 
-## 1. Montage
+## 1. Mount
 
 ```
 settrans -a /db db-translator --conninfo "dbname=gnuai"
 ```
 
-- `--conninfo STRING` : la chaîne `conninfo` libpq (dbname, host,
-  port, user, password, connect_timeout…) ; c'est le seul argument
-  de connexion, jamais de socket ouverte par l'appelant.
-- Au démarrage : connexion libpq, création **idempotente** du schéma
-  (`CREATE TABLE IF NOT EXISTS`, texte de `schema.sql`), une
-  connexion unique avec un jeu fixe de requêtes préparées (une par
-  table et par opération du contrat).
-- Un échec de connexion n'est pas fatal : le translator reste monté
-  et lisible ; chaque écriture retente la connexion, seule la
-  couche transport peut échouer (`EIO`).
+- `--conninfo STRING`: the libpq `conninfo` string (dbname, host,
+  port, user, password, connect_timeout…); it is the only connection
+  argument, the caller never opens a socket.
+- At startup: libpq connection, **idempotent** creation of the schema
+  (`CREATE TABLE IF NOT EXISTS`, text of `schema.sql`), a
+  single connection with a fixed set of prepared statements (one per
+  table and per contract operation).
+- A connection failure is not fatal: the translator stays mounted
+  and readable; each write retries the connection, only the
+  transport layer can fail (`EIO`).
 
-## 2. Le nœud `/db` en phase 1 (trivfs)
+## 2. The `/db` node in phase 1 (trivfs)
 
-Le MVP est un translator `trivfs` : un seul nœud, monté sur `/db`,
-qui parle le protocole « une ligne JSON en, une ligne JSON en
-réponse ». L'arborescence complète gelée (`/db/status`,
-`/db/schema`, `/db/runs/<id>`, …) est servie par le même contrat
-dès que la navigation par identifiant impose `netfs` (phase 2+) ;
-en phase 1, chaque rôle de l'arborescence s'obtient par le protocole :
+The MVP is a `trivfs` translator: a single node, mounted on `/db`,
+which speaks the "one JSON line in, one JSON line out" protocol. The
+complete frozen tree (`/db/status`, `/db/schema`, `/db/runs/<id>`, …)
+is served by the same contract as soon as navigation by id requires
+`netfs` (phase 2+); in phase 1, each role of the tree is obtained
+through the protocol:
 
-| Rôle | En phase 1 (trivfs, un nœud) | En netfs (phase 2+) |
+| Role | In phase 1 (trivfs, one node) | In netfs (phase 2+) |
 |---|---|---|
-| État et diagnostic | `read` de `/db` au montage, ou `write` de `{"status": true}` puis `read` | `cat /db/status` |
-| Insertion | `write` de `{"table": …, "row": …}` puis `read` de la réponse | `write` sur `/db/<table>` |
-| Requête (phase 2) | `write` de `{"select": …}` puis `read` | `cat /db/<table>/<id>` |
+| State and diagnostics | `read` of `/db` at mount, or `write` of `{"status": true}` then `read` | `cat /db/status` |
+| Insert | `write` of `{"table": …, "row": …}` then `read` of the response | `write` on `/db/<table>` |
+| Query (phase 2) | `write` of `{"select": …}` then `read` | `cat /db/<table>/<id>` |
 
-Un lecteur ne voit jamais la réponse d'un autre : chaque fichier
-ouvert porte son propre curseur de lecture ; la réponse à la
-dernière instruction terminée est la donnée servie.
+A reader never sees another reader's response: each open
+file carries its own read cursor; the response to the
+last completed instruction is the data served.
 
-## 3. Écritures (gelées)
+## 3. Writes (frozen)
 
-Une instruction = **une ligne JSON complète** (terminée par `\n`),
-un objet unique par ligne :
+One instruction = **one complete JSON line** (terminated by `\n`),
+one object per line:
 
 ```json
 {"table": "runs", "row": {"descriptor": {"instances": 3}, "aggregate_strategy": "majority"}}
@@ -63,150 +63,150 @@ un objet unique par ligne :
 {"status": true}
 ```
 
-Champs par table (les types réfèrent JSON) :
+Fields per table (types refer to JSON):
 
-- **`runs`** : `descriptor` (objet, requis, servi brut à `jsonb`),
-  `aggregate_strategy` (chaîne, requis), `final_output`
-  (objet, optionnel).
-- **`run_instances`** : `run_id` (entier, requis), `topology`
-  (chaîne, requis), `input` (objet ou tableau, requis, brut),
-  `status` (chaîne, requis) ; optionnels et nullable : `seed`
-  (entier), `output` (objet ou tableau), `score` (nombre).
-- **`training_data`** : `source_url` (chaîne, requis),
-  `content` (chaîne, requise), `checksum` (chaîne de 64
-  caractères hexadécimaux minuscules, requise) ; `http_status`
-  (entier, optionnel, nullable).
+- **`runs`**: `descriptor` (object, required, served raw to `jsonb`),
+  `aggregate_strategy` (string, required), `final_output`
+  (object, optional).
+- **`run_instances`**: `run_id` (integer, required), `topology`
+  (string, required), `input` (object or array, required, raw),
+  `status` (string, required); optional and nullable: `seed`
+  (integer), `output` (object or array), `score` (number).
+- **`training_data`**: `source_url` (string, required),
+  `content` (string, required), `checksum` (string of 64
+  lowercase hexadecimal characters, required); `http_status`
+  (integer, optional, nullable).
 
-Règles :
+Rules:
 
-- Un champ inconnu, un type inattendu ou une clé `row` manquante
-  rendent la ligne `invalid` (réponse lisible, jamais une erreur
-  POSIX fatale) ; `checksum` est vérifié (longueur, hexadécimal)
-  par le translator avant d'atteindre la base.
-- `null` et l'absence sont équivalents pour les champs optionnels.
-- Ligne non terminée par `\n` ou trop longue : réponse `invalid`,
-  tampon remis à zéro. La limite en phase 1 est de 256 Kio par
-  instruction (les gros contenus paginés arrivent en phase 3).
-- `"select"` est reconnu mais refuse en phase 1 (`invalid`) : les
-  lectures arrivent en phase 2.
+- An unknown field, an unexpected type or a missing `row` key
+  make the line `invalid` (readable response, never a fatal
+  POSIX error); `checksum` is verified (length, hexadecimal)
+  by the translator before reaching the database.
+- `null` and absence are equivalent for optional fields.
+- Line not terminated by `\n` or too long: `invalid` response,
+  buffer reset. The phase 1 limit is 256 KiB per
+  instruction (paginated large contents arrive in phase 3).
+- `"select"` is recognized but refused in phase 1 (`invalid`):
+  reads arrive in phase 2.
 
-## 4. Réponses (gelées)
+## 4. Responses (frozen)
 
-Toujours une ligne JSON, lisible par `read` :
+Always one JSON line, readable by `read`:
 
-| Réponse | Signification |
+| Response | Meaning |
 |---|---|
-| `{"ok": true, "id": 42}` | Insertion effectuée, identifiant attribué par la base. |
-| `{"duplicate": 17}` | Contrainte `UNIQUE` sur `checksum` : l'identifiant existant est rendu, l'appelant décide de la politique. |
-| `{"invalid": "checksum"}` | Ligne rejetée par le contrat (aussi : `line`, `json`, `table`, `field`, `type`, `key`, `run_id`, `descriptor`). |
-| `{"empty": true}` | Requête sans résultat (phase 2). |
-| `{"status": …}` | État : `{"connected": …, "server_version": …, "schema": …, "libpq": …, "writes": {…}}`. |
+| `{"ok": true, "id": 42}` | Insert done, id assigned by the database. |
+| `{"duplicate": 17}` | `UNIQUE` constraint on `checksum`: the existing id is returned, the caller decides the policy. |
+| `{"invalid": "checksum"}` | Line rejected by the contract (also: `line`, `json`, `table`, `field`, `type`, `key`, `run_id`, `descriptor`). |
+| `{"empty": true}` | Query with no result (phase 2). |
+| `{"status": …}` | State: `{"connected": …, "server_version": …, "schema": …, "libpq": …, "writes": {…}}`. |
 
-- Les contraintes **attendues** de la base (doublon, foreign key,
-  JSON malformé) sont des statuts lisibles (`duplicate`,
-  `invalid`), pas des erreurs POSIX.
-- Seuls les échecs de transport (serveur injoignable, connexion
-  perdue) remontent en `EIO` au `write` ; le translator retente
-  la connexion au coup suivant et ne meurt jamais.
+- The **expected** database constraints (duplicate, foreign key,
+  malformed JSON) are readable statuses (`duplicate`,
+  `invalid`), not POSIX errors.
+- Only transport failures (server unreachable, lost connection)
+  surface as `EIO` on `write`; the translator retries
+  the connection on the next one and never dies.
 
-## 5. Statut
+## 5. Status
 
-`read` au montage, ou instruction `{"status": true}` :
+`read` at mount, or instruction `{"status": true}`:
 
 ```json
 {"connected": true, "server_version": 170002, "schema": true, "libpq": true,
  "writes": {"runs": 0, "run_instances": 0, "training_data": 0, "duplicates": 0, "invalid": 0}}
 ```
 
-Les compteurs sont ceux du translator depuis son montage. `libpq`
-vaut `false` quand le binaire a été compilé sans le driver (build
-de vérification) : toute écriture répond alors `EIO` (transport),
-le statut reste lisible.
+The counters are those of the translator since its mount. `libpq`
+is `false` when the binary was compiled without the driver
+(verification build): every write then answers `EIO` (transport),
+the status stays readable.
 
-## 6. Mode vérification (non-Hurd)
+## 6. Verification mode (non-Hurd)
 
-Sur un POSIX sans Hurd, le même binaire lit des lignes sur
-l'entrée standard et imprime les réponses sur la sortie standard
-(erreurs de transport sur `stderr`, code de sortie 1) : le contrat
-est testable partout, exactement comme le cœur de
-`neuron-translator`. C'est ce mode qu'utilisent les tests
-`test_protocol.sh` et `test_pg.sh`.
+On a POSIX system without Hurd, the same binary reads lines on
+standard input and prints the responses on standard output
+(transport errors on `stderr`, exit status 1): the contract
+is testable everywhere, exactly like the core of
+`neuron-translator`. This is the mode used by the tests
+`test_protocol.sh` and `test_pg.sh`.
 
-## 7. Limites assumées en phase 1
+## 7. Assumed limits in phase 1
 
-- Une seule connexion libpq (PLAN section 4) ; le pool de
-  connexions n'arrivera que si plusieurs translators concurrents
-  l'exigent, mesuré avant d'être construit.
-- Le serveur trivfs traite les RPC dans un fil unique : pas d'état
-  mutable partagé sans verrou, un curseur par fichier ouvert et
-  par lecteur.
-- `incidents`, `users`, `access_keys`, `auth_failures` sont créés
-  au montage (schéma gelé entier) mais pas encore addressables en
-  écriture : phases 2 et 5.
+- A single libpq connection (PLAN section 4); the connection
+  pool will only arrive if several concurrent translators
+  require it, measured before being built.
+- The trivfs server handles RPCs in a single thread: no
+  shared mutable state without a lock, one cursor per open file and
+  per reader.
+- `incidents`, `users`, `access_keys`, `auth_failures` are created
+  at mount (whole frozen schema) but not yet writable:
+  phases 2 and 5.
 
-## 8. Phase 9.2 — Multi-tenant (isolation par UID)
+## 8. Phase 9.2 — Multi-tenant (isolation by UID)
 
-Le translator s'exécute sous l'UID du tenant (contrat Hurd : `settrans`
-lance le translator avec l'UID de l'appelant).  Au démarrage, le
-translator lit son UID via `getuid()` et l'enregistre comme tenant :
+The translator runs under the tenant's UID (Hurd contract: `settrans`
+starts the translator with the caller's UID).  At startup, the
+translator reads its UID via `getuid()` and registers it as tenant:
 
-- **UID 0 (root)** = tenant système : voit tout, pas de quotas.
-- **UID > 0** = tenant : isolation stricte via Row Level Security.
+- **UID 0 (root)** = system tenant: sees everything, no quotas.
+- **UID > 0** = tenant: strict isolation via Row Level Security.
 
-### Schéma ajouté (phase 9.2)
+### Added schema (phase 9.2)
 
-- `tenants(id, uid UNIQUE, name, created_at, active)` — registre des tenants.
-- `tenant_quotas(tenant_id, max_models, max_runs, max_training_mb, max_storage_mb)` — quotas par tenant (NULL = illimité).
-- Colonnes `tenant_id` ajoutées aux tables : `runs`, `run_instances`,
+- `tenants(id, uid UNIQUE, name, created_at, active)` — tenant registry.
+- `tenant_quotas(tenant_id, max_models, max_runs, max_training_mb, max_storage_mb)` — per-tenant quotas (NULL = unlimited).
+- `tenant_id` columns added to the tables: `runs`, `run_instances`,
   `training_data`, `models`, `feedback`, `curated_datasets`, `eval_runs`.
 
 ### Row Level Security (RLS)
 
-- RLS est **FORCE** sur toutes les tables scopées : même le propriétaire
-  est soumis aux policies.
-- Policy `tenant_isolation` : `USING (tenant_id IS NULL OR tenant_id = dbt_current_tenant_id())`
-- Policy `tenant_write` : `WITH CHECK (tenant_id = dbt_current_tenant_id() OR (dbt_current_tenant_id() IS NULL AND tenant_id IS NULL))`
-- `dbt_current_tenant_id()` lit `current_setting('app.tenant_id')`, positionné
-  par le translator à la connexion (`SET app.tenant_id = '<id>'`).
+- RLS is **FORCE**d on all scoped tables: even the owner
+  is subject to the policies.
+- Policy `tenant_isolation`: `USING (tenant_id IS NULL OR tenant_id = dbt_current_tenant_id())`
+- Policy `tenant_write`: `WITH CHECK (tenant_id = dbt_current_tenant_id() OR (dbt_current_tenant_id() IS NULL AND tenant_id IS NULL))`
+- `dbt_current_tenant_id()` reads `current_setting('app.tenant_id')`, set
+  by the translator at connection time (`SET app.tenant_id = '<id>'`).
 
 ### Quotas
 
-Avant chaque insert dans `runs`, `models` ou `training_data`, le
-translator vérifie le quota du tenant (`dbt_check_quota`).  Si le quota
-est dépassé, l'insert est refusé avec `{"invalid": "quota"}`.
+Before each insert into `runs`, `models` or `training_data`, the
+translator checks the tenant's quota (`dbt_check_quota`).  If the quota
+is exceeded, the insert is refused with `{"invalid": "quota"}`.
 
-### Test d'acceptation
+### Acceptance test
 
-`tests/test_tenant_isolation.sh` vérifie :
-1. Un tenant (UID 1001) ne voit pas les lignes d'un autre (UID 1002).
-2. Un tenant ne peut pas écrire dans les lignes d'un autre (RLS bloque).
-3. Les quotas bloquent les inserts au-delà de la limite.
-4. Le tenant système (root) voit tout.
+`tests/test_tenant_isolation.sh` checks:
+1. One tenant (UID 1001) does not see another tenant's rows (UID 1002).
+2. A tenant cannot write into another tenant's rows (RLS blocks).
+3. Quotas block inserts beyond the limit.
+4. The system tenant (root) sees everything.
 
-## 9. Phase 9.3 — Chiffrement (at rest + in transit)
+## 9. Phase 9.3 — Encryption (at rest + in transit)
 
-### Au repos (PostgreSQL)
+### At rest (PostgreSQL)
 
-- Extension `pgcrypto` pour le chiffrement AES-256 des colonnes sensibles.
-- Fonctions `dbt_encrypt(TEXT) → BYTEA` et `dbt_decrypt(BYTEA) → TEXT`.
-- Clé de chiffrement dans `app.encryption_key` (session setting, jamais
-  stockée en base).  Pour la production : KMS externe ou TDE PostgreSQL.
-- Colonnes chiffrées : `training_data.encrypted_content`,
-  `models.encrypted_payload` (+ flags `is_encrypted`).
-- Vues de déchiffrement transparent : `training_data_decrypted`,
+- `pgcrypto` extension for AES-256 encryption of sensitive columns.
+- Functions `dbt_encrypt(TEXT) → BYTEA` and `dbt_decrypt(BYTEA) → TEXT`.
+- Encryption key in `app.encryption_key` (session setting, never
+  stored in the database).  For production: external KMS or PostgreSQL TDE.
+- Encrypted columns: `training_data.encrypted_content`,
+  `models.encrypted_payload` (+ `is_encrypted` flags).
+- Transparent decryption views: `training_data_decrypted`,
   `models_decrypted`.
 
-### En transit (TLS)
+### In transit (TLS)
 
-- `gnuai-api --tls --cert server.crt --key server.key` sert HTTPS.
-- TLS 1.2+ uniquement (`SSL_CTX_set_min_proto_version`).
-- Certificats auto-signés pour dev/test : `scripts/generate-certs.sh`.
-- Production : certificats d'une CA réelle (Let's Encrypt, PKI interne).
+- `gnuai-api --tls --cert server.crt --key server.key` serves HTTPS.
+- TLS 1.2+ only (`SSL_CTX_set_min_proto_version`).
+- Self-signed certificates for dev/test: `scripts/generate-certs.sh`.
+- Production: certificates from a real CA (Let's Encrypt, internal PKI).
 
-### Test d'acceptation
+### Acceptance test
 
-`tests/test_encryption.sh` vérifie :
-1. pgcrypto disponible, encrypt/decrypt round-trip OK.
-2. Les données chiffrées ne sont PAS lisibles en clair dans la colonne raw.
-3. La vue déchiffre correctement.
-4. gnuai-api --tls répond en HTTPS, refuse le HTTP plain.
+`tests/test_encryption.sh` checks:
+1. pgcrypto available, encrypt/decrypt round-trip OK.
+2. Encrypted data is NOT readable in clear text in the raw column.
+3. The view decrypts correctly.
+4. gnuai-api --tls answers over HTTPS, refuses plain HTTP.

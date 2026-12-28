@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org> */
 
-/* spec_data.c — généré depuis docs/standards/r7rs/ (dépôt GNU AI) :
- * toutes les fonctionnalités du langage Scheme documentées par
- * https://docs.scheme.org/ (75 SRFI, livres) et le rapport R7RS
+/* spec_data.c — generated from docs/standards/r7rs/ (GNU AI repository):
+ * all the features of the Scheme language documented by
+ * https://docs.scheme.org/ (75 SRFIs, books) and the R7RS report
  * (https://standards.scheme.org/official/r7rs.pdf). */
 
 #include "spec_data.h"

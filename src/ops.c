@@ -18,13 +18,13 @@
 
 /*
  * ---------------------------------------------------------------------
- *  NOTE DU DÉVELOPPEUR (style Delannoy)
+ *  DEVELOPER'S NOTE (Delannoy style)
  * ---------------------------------------------------------------------
- *  Rôle de ce fichier : l'exécution des instructions du contrat sur le
- *  stockage (mémoire ou PostgreSQL via storage_pg.c).  C'est ici que
- *  les lignes deviennent des lignes de tables (runs, run_instances,
- *  incidents, training_data, models...) et que les select renvoient du
- *  JSON strictement borné.
+ *  Role of this file: the execution of the contract's instructions on
+ *  the storage (memory or PostgreSQL via storage_pg.c).  This is
+ *  where lines become table rows (runs, run_instances,
+ *  incidents, training_data, models...) and where selects return
+ *  strictly bounded JSON.
  * ---------------------------------------------------------------------
  */
 #include "ops.h"

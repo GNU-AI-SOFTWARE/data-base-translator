@@ -24,7 +24,7 @@ db_cmd() {  # db_cmd '<json>' — append + read the response
     dread
 }
 
-# checksums uniques par exécution: the VM /db persists across reboots,
+# unique checksums per run: the VM /db persists across reboots,
 # fixed checksums would collide (duplicate) on a second run
 RUN=$(date +%s)$$$
 CS1=$(printf '%s-a' "$RUN" | sha256sum | cut -c1-64)

@@ -2,14 +2,14 @@
  * SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org> */
 
 /*
- * scheme.c — Lecteur d'instructions /db en syntaxe Scheme (R7RS).
+ * scheme.c — Reader of /db instructions in Scheme syntax (R7RS).
  *
- * Sous-ensemble : listes, keywords '#:', chaînes, nombres, booléens
- * #t/#f, commentaires ';'.  Commandes : (status), (spec …), (curate …).
- * Les insert/select avec une "row" JSON complexe restent en JSON (la
- * ligne ne commence alors pas par '(').
+ * Subset: lists, '#:' keywords, strings, numbers, #t/#f booleans,
+ * ';' comments.  Commands: (status), (spec …), (curate …).
+ * Insert/select with a complex JSON "row" stay in JSON (the
+ * line then does not start with '(').
  *
- * Aucune allocation : chaînes/symboles décodés dans l'arène du caller.
+ * No allocation: strings/symbols decoded into the caller's arena.
  */
 
 #include "scheme.h"
@@ -177,7 +177,7 @@ s_value (struct ssc *sc)
   c = s_peek (sc);
   if (c == '\0')
     return v;
-  /* reader macros qui rendent la valeur suivante : ' ` , ,@ #' */
+  /* reader macros that yield the following value: ' ` , ,@ #' */
   if (c == '\'' || c == '`' || c == ','
       || (c == '#' && sc->pos + 1 < sc->len && sc->s[sc->pos + 1] == '\''))
     {
@@ -189,7 +189,7 @@ s_value (struct ssc *sc)
   if (c == '#' && sc->pos + 1 < sc->len)
     {
       char n = sc->s[sc->pos + 1];
-      if (n == '(')                              /* #(...) : vecteur -> liste */
+      if (n == '(')                              /* #(...) : vector -> list */
         {
           sc->pos++;
           v.kind = SVAL_LIST;
@@ -197,7 +197,7 @@ s_value (struct ssc *sc)
         }
       if (n == 'x' || n == 'X' || n == 'b' || n == 'B' || n == 'o' || n == 'O')
         {
-          /* #x1F #b101 #o17 : entier en base 2/8/16 (Common Lisp) */
+          /* #x1F #b101 #o17 : integer in base 2/8/16 (Common Lisp) */
           int base = (n == 'x' || n == 'X') ? 16 : (n == 'b' || n == 'B') ? 2 : 8;
           size_t st0;
           const char *tok;
@@ -259,7 +259,7 @@ s_value (struct ssc *sc)
     }
   if (c == '|')
     {
-      /* symbole avec espaces |symbole| (Common Lisp) */
+      /* symbol with spaces |symbol| (Common Lisp) */
       const char *sym;
       size_t st0;
 
@@ -278,7 +278,7 @@ s_value (struct ssc *sc)
     }
   if (c == ':')
     {
-      /* mot-cle Common Lisp :name */
+      /* Common Lisp keyword :name */
       sc->pos++;
       {
         const char *k = s_symbol (sc);
@@ -290,7 +290,7 @@ s_value (struct ssc *sc)
     }
   if (c == '(')
     {
-      /* (quote v) en valeur : evalue a v */
+      /* (quote v) as a value: evaluates to v */
       size_t save = sc->pos;
       const char *q;
 
@@ -313,7 +313,7 @@ s_value (struct ssc *sc)
       v.kind = SVAL_LIST;
       return v;
     }
-  /* nombre ou symbole */
+  /* number or symbol */
   {
     size_t start = sc->pos;
     const char *tok;
@@ -428,13 +428,13 @@ dbt_parse_scheme (const char *line, size_t len,
   sc.used = 0;
 
   s_skip_ws (&sc);
-  if (s_peek (&sc) == '\'' || s_peek (&sc) == '`')   /* '(c) ou `(c) */
+  if (s_peek (&sc) == '\'' || s_peek (&sc) == '`')   /* '(c) or `(c) */
     {
       sc.pos++;
       s_skip_ws (&sc);
     }
   if (s_peek (&sc) != '(')
-    return 0;                                   /* pas du scheme */
+    return 0;                                   /* not scheme */
   sc.pos++;
   s_skip_ws (&sc);
   cmd = s_symbol (&sc);
@@ -519,7 +519,7 @@ dbt_parse_scheme (const char *line, size_t len,
           s_fail (req, DBT_INVALID_KEY, k.str);
           return -1;
         }
-      /* valeur positionnelle : une seule, pour (spec "lisp") */
+      /* positional value: a single one, for (spec "lisp") */
       if (!positional_done && kind == DBT_REQ_SPEC)
         {
           positional_done = true;

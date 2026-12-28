@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 
-# --- Le cœur du contrat ------------------------------------------------
-# contract.c (parseur JSON de la ligne, réponses), storage.c (états,
-# compteurs, DDL embarqué) et ops.c (moteur une ligne -> une
-# réponse) sont du C23/POSIX pur.  Le driver libpq (storage_pg.c)
-# n'est lié que quand configure l'a trouvé — sans lui le binaire
-# reste compilable, le statut reste lisible et honnête.  La
-# bibliothèque est aussi ce que lie la suite de tests.
+# --- The heart of the contract ------------------------------------------
+# contract.c (JSON line parser, responses), storage.c (states,
+# counters, embedded DDL) and ops.c (one line -> one response engine)
+# are pure C23/POSIX.  The libpq driver (storage_pg.c)
+# is linked only when configure found it — without it the binary
+# stays compilable, the status stays readable and honest.  The
+# library is also what the test suite links against.
 noinst_LIBRARIES = libdbtcore.a
 
 libdbtcore_a_SOURCES = \
@@ -44,14 +44,14 @@ AM_CFLAGS = $(C23_CFLAGS) -Wall -Wextra
 
 bin_PROGRAMS = db-translator
 
-# --- La face du binaire, selon le système -------------------------------
-# Sur GNU/Hurd, main-hurd.c suit la structure canonique d'un
-# translator trivfs (trivfs_startup puis boucle serveur) et
-# trivfs-hooks.c implémente les trivfs_S_* du protocole de lignes ;
-# le binaire de vérification (main.c, le même moteur sur les flux
-# standards) est construit sous le nom db-translator-repl : c'est
-# lui que la suite de tests pilote (make check doit rester vert
-# sous Hurd comme partout).
+# --- The binary's face, depending on the system --------------------------
+# On GNU/Hurd, main-hurd.c follows the canonical structure of a
+# trivfs translator (trivfs_startup then server loop) and
+# trivfs-hooks.c implements the trivfs_S_* of the line protocol ;
+# the verification binary (main.c, the same engine on the standard
+# streams) is built under the name db-translator-repl: it is what
+# the test suite drives (make check must stay green
+# on Hurd as everywhere else).
 if ON_HURD
 bin_PROGRAMS += db-translator-repl
 

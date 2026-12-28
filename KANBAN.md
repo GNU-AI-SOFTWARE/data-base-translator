@@ -2,65 +2,65 @@
 SPDX-License-Identifier: GPL-3.0-or-later
 Copyright (C) 2026 Claire Marie Coralie Énée <claire@gnu-ai.org>
 
-Kanban du Data Base Translator, dérivé du PLAN.md : une carte par
-tâche. Déplacer une carte = la déplacer entre les sections
-ci-dessous. Le détail des livrables et des critères d'acceptation
-reste dans PLAN.md.
+Kanban of the Data Base Translator, derived from PLAN.md: one card per
+task. Moving a card = moving it between the sections
+below. The detail of the deliverables and acceptance criteria
+remains in PLAN.md.
 -->
 
 # Data Base Translator — Kanban
 
-Dérivé du [`PLAN.md`](PLAN.md). Chaque carte est préfixée par sa
-phase ; les critères d'acceptation de chaque phase sont dans le plan.
+Derived from [`PLAN.md`](PLAN.md). Each card is prefixed by its
+phase; the acceptance criteria of each phase are in the plan.
 
-## À faire
+## To do
 
-### Phase 2 — Incidents et lectures
-- [ ] Écrire les incidents (`crash`, `timeout`, `restart`), persistés dès leur détection
-- [ ] Requêtes de lecture : `select` avec filtres simples et tri (`where`, `order`), flux de lignes JSON
-- [ ] Navigation directe `/db/runs/<id>` et `/db/runs/<id>/instances`
+### Phase 2 — Incidents and reads
+- [ ] Write the incidents (`crash`, `timeout`, `restart`), persisted as soon as they are detected
+- [ ] Read queries: `select` with simple filters and sorting (`where`, `order`), JSON row stream
+- [ ] Direct navigation `/db/runs/<id>` and `/db/runs/<id>/instances`
 
-### Phase 3 — Acquisition réseau servie : `training_data`
-- [ ] Support des gros contenus : écriture et lecture paginées du champ `content`, curseur POSIX, empreinte vérifiée
-- [ ] Archiver les contenus récupérés via httpfs-translator (y compris les 404, avec `http_status`)
-- [ ] Requêtes par plage de date, statut HTTP, absence en base (`checksum`) pour l'anti-doublon avant téléchargement
-- [ ] Mode cluster : écritures et lectures concurrentes multi-nœuds (verrou libpq, tables `users`/`access_keys` anticipées)
+### Phase 3 — Served network acquisition: `training_data`
+- [ ] Support for large contents: paginated write and read of the `content` field, POSIX cursor, verified fingerprint
+- [ ] Archive the contents fetched via httpfs-translator (including 404s, with `http_status`)
+- [ ] Queries by date range, HTTP status, absence in the database (`checksum`) for deduplication before download
+- [ ] Cluster mode: concurrent multi-node writes and reads (libpq lock, `users`/`access_keys` tables anticipated)
 
-### Phase 4 — Rejouabilité : exports et historique
-- [ ] Export d'un jeu d'entraînement archivé en flux de vecteurs d'entrée rejouables
-- [ ] Historique et statistiques : performances par topologie calculées en SQL, servies en lignes JSON
-- [ ] Pagination et limites de mémoire bornées sur toutes les lectures
+### Phase 4 — Replayability: exports and history
+- [ ] Export of an archived training set as a stream of replayable input vectors
+- [ ] History and statistics: performance per topology computed in SQL, served as JSON lines
+- [ ] Pagination and bounded memory limits on all reads
 
-### Phase 5 — Registre des clés SSH (mode distant d'inference-translator)
-- [ ] Écriture de `users` et `access_keys` : clé publique nominative, empreinte SHA-256, unicité sur `fingerprint`
-- [ ] Génération d'`authorized_keys` depuis le registre actif (seule source de vérité des accès distants)
-- [ ] Révocation par écriture d'une date (`revoked_at`) puis re-génération d'`authorized_keys`
-- [ ] Journal des échecs d'authentification SSH (`auth_failures` : empreinte, origine, horodatage)
-- [ ] Navigation `/db/users` et `/db/access_keys` lisibles directement
+### Phase 5 — SSH key registry (remote mode of inference-translator)
+- [ ] Writing of `users` and `access_keys`: named public key, SHA-256 fingerprint, uniqueness on `fingerprint`
+- [ ] Generation of `authorized_keys` from the active registry (the only source of truth for remote access)
+- [ ] Revocation by writing a date (`revoked_at`) then re-generation of `authorized_keys`
+- [ ] Log of SSH authentication failures (`auth_failures`: fingerprint, origin, timestamp)
+- [ ] Directly readable navigation `/db/users` and `/db/access_keys`
 
-### Phase 6 — Durcissement, tests, CI
-- [ ] Reconnexion automatique PostgreSQL, lecture seule documentée, requêtes bornées, journal des échecs transport
-- [ ] Suite de tests déterministes sur instance PostgreSQL jetable (doublons, pagination, reconnexion, clés SSH, charge)
-- [ ] Documentation utilisateur et architecture (`docs/architecture.md`)
+### Phase 6 — Hardening, tests, CI
+- [ ] Automatic PostgreSQL reconnection, documented read-only mode, bounded queries, transport failure log
+- [ ] Deterministic test suite on a disposable PostgreSQL instance (duplicates, pagination, reconnection, SSH keys, load)
+- [ ] User and architecture documentation (`docs/architecture.md`)
 
-## En cours
+## In progress
 
-_(rien)_
+_(nothing)_
 
-## Fait
+## Done
 
-### Phase 6 — Durcissement, tests, CI (entamée)
-- [x] CI sous QEMU GNU/Hurd, pilotée par [gnu-ai/mistral-vm-debian-hurd](https://github.com/gnu-ai/mistral-vm-debian-hurd) (`.github/workflows/hurd.yml`)
+### Phase 6 — Hardening, tests, CI (started)
+- [x] CI under QEMU GNU/Hurd, driven by [gnu-ai/mistral-vm-debian-hurd](https://github.com/gnu-ai/mistral-vm-debian-hurd) (`.github/workflows/hurd.yml`)
 
-### Phase 1 — MVP : schéma + écritures
-- [x] Connexion libpq au montage, création idempotente du schéma (`CREATE TABLE IF NOT EXISTS`), `/db/status` lisible
-- [x] Écriture de `runs`, `run_instances` et `training_data` via requêtes préparées, avec retour de l'identifiant attribué
-- [x] Signalement du doublon `checksum` comme statut `duplicate`
+### Phase 1 — MVP: schema + writes
+- [x] libpq connection at mount, idempotent schema creation (`CREATE TABLE IF NOT EXISTS`), readable `/db/status`
+- [x] Writing of `runs`, `run_instances` and `training_data` via prepared statements, with the assigned id returned
+- [x] Reporting of the `checksum` duplicate as a `duplicate` status
 
-### Phase 0 — Spécification et contrats
-- [x] Reprise du contrat `orchestrator → database` et gel du format d'échange (lignes JSON, une instruction et une réponse par ligne)
-- [x] Reprise du contrat `inference → database` (registre des clés SSH : `users`, `access_keys`, `auth_failures`)
-- [x] Gel de l'arborescence `/db` (status, schema, tables, navigation par identifiant)
-- [x] Implémentation de référence du schéma SQL (`schema.sql`, source de vérité partagée)
-- [x] Convention d'arguments de montage (`conninfo` libpq, options `create`/`verify`/`readonly`)
-- [x] Livrable : `SPEC.md` + squelette compilable
+### Phase 0 — Specification and contracts
+- [x] Takeover of the `orchestrator → database` contract and freezing of the exchange format (JSON lines, one instruction and one response per line)
+- [x] Takeover of the `inference → database` contract (SSH key registry: `users`, `access_keys`, `auth_failures`)
+- [x] Freezing of the `/db` tree (status, schema, tables, navigation by id)
+- [x] Reference implementation of the SQL schema (`schema.sql`, shared source of truth)
+- [x] Mount argument convention (`conninfo` libpq, `create`/`verify`/`readonly` options)
+- [x] Deliverable: `SPEC.md` + compilable skeleton

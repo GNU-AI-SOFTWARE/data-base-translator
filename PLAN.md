@@ -8,101 +8,100 @@ General Public License as published by the Free Software Foundation,
 either version 3 of the License, or (at your option) any later version.
 -->
 
-# Data Base Translator — Projet et feuille de route
+# Data Base Translator — Project and roadmap
 
-`data-base-translator` est la **couche de persistance** de la pile
-GNU AI pour GNU/Hurd. Il ne fait aucun calcul neuronal lui-même : il
-expose une base PostgreSQL comme un système de fichiers Hurd, afin
-que les autres translators — en premier lieu
+`data-base-translator` is the **persistence layer** of the
+GNU AI stack for GNU/Hurd. It performs no neural computation itself: it
+exposes a PostgreSQL database as a Hurd filesystem, so
+that the other translators — first of all
 [orchestrator-translator](https://github.com/gnu-ai/orchestrator-translator)
-— écrivent et relisent leurs données (données d'entraînement,
-exécutions, résultats, incidents, registre des clés publiques SSH du
-mode distant
-d'[inference-translator](https://github.com/gnu-ai/inference-translator))
-par de simples `write`/`read` POSIX, sans jamais lier une
-bibliothèque cliente SQL ni ouvrir de socket vers le serveur.
+— write and read their data (training data,
+runs, results, incidents, the SSH public key registry of the remote
+mode of
+[inference-translator](https://github.com/gnu-ai/inference-translator))
+through plain POSIX `write`/`read`, never by linking a
+SQL client library nor opening a socket to the server.
 
-Licence : GPLv3 ou version ultérieure. Langage : C23, POSIX.1-2008,
-interfaces Hurd (`trivfs`), client PostgreSQL via `libpq`.
+License: GPLv3 or later. Language: C23, POSIX.1-2008,
+Hurd interfaces (`trivfs`), PostgreSQL client via `libpq`.
 
 ---
 
-## 1. Rôle et positionnement
+## 1. Role and positioning
 
-L'esprit Hurd est respecté : chaque responsabilité reste dans un
-translator dédié, la persistance ne fait que **stocker et servir**.
+The Hurd spirit is respected: each responsibility stays in a
+dedicated translator, persistence only **stores and serves**.
 
-| Composant | Responsabilité | Lien |
+| Component | Responsibility | Link |
 |---|---|---|
-| `orchestrator-translator` | coordination : scheduler, supervisor, evaluator, aggregator ; écrit et lit via `/db` | gnu-ai/orchestrator-translator |
-| `neuron-translator` | unité de calcul : réseau sigmoïde feedforward, piloté par POSIX | gnu-ai/neuron-translator |
-| `inference-translator` | interface de dialogue : prompts, requêtes structurées, mode distant authentifié par clé SSH | gnu-ai/inference-translator |
-| `httpfs-translator` | transport pur HTTP → système de fichiers (`content`, `headers`, `status`) | gnu-ai/httpfs-translator |
-| `data-base-translator` | persistance PostgreSQL : données d'entraînement, exécutions, résultats, historique, clés SSH | ce dépôt |
+| `orchestrator-translator` | coordination: scheduler, supervisor, evaluator, aggregator; writes and reads via `/db` | gnu-ai/orchestrator-translator |
+| `neuron-translator` | compute unit: feedforward sigmoid network, driven by POSIX | gnu-ai/neuron-translator |
+| `inference-translator` | dialogue interface: prompts, structured queries, remote mode authenticated by SSH key | gnu-ai/inference-translator |
+| `httpfs-translator` | pure HTTP transport → filesystem (`content`, `headers`, `status`) | gnu-ai/httpfs-translator |
+| `data-base-translator` | PostgreSQL persistence: training data, runs, results, history, SSH keys | this repository |
 
-### Ce que ce translator garantit aux autres
+### What this translator guarantees to the others
 
-- **Un seul point d'entrée SQL** : `data-base-translator` est
-  l'unique composant de la pile autorisé à parler à PostgreSQL. Les
-  autres ne connaissent que `/db` et son contrat d'échange.
-- **Durabilité dès la première exécution** : toute donnée écrite par
-  l'orchestrateur est persistée immédiatement ; aucun chemin "sans
-  BDD" ne peut se creuser dans la pile.
-- **Rejouabilité** : ce qui a été acquis sur le réseau ou calculé
-  peut être relu plus tard, à l'identique, réseau coupé.
-- **Clés privées jamais vues** : le registre du mode distant
-  d'`inference-translator` ne stocke que des **clés publiques SSH**
-  et leurs empreintes ; une clé privée ne traverse jamais `/db`.
+- **A single SQL entry point**: `data-base-translator` is
+  the only component of the stack allowed to talk to PostgreSQL. The
+  others know only `/db` and its exchange contract.
+- **Durability from the first run**: every piece of data written by
+  the orchestrator is persisted immediately; no "without
+  DB" path can open up in the stack.
+- **Replayability**: what was acquired over the network or computed
+  can be read back later, identically, network off.
+- **Private keys never seen**: the registry of the remote mode
+  of `inference-translator` stores only **SSH public keys**
+  and their fingerprints; a private key never crosses `/db`.
 
-### Ce qu'il ne fait pas
+### What it does not do
 
-- Pas de logique d'orchestration, d'évaluation ni d'agrégation : il
-  stocke des scores, il n'en calcule pas.
-- Pas d'interprétation des contenus : un `content` HTTP est un
-  `TEXT` opaque, y compris une page d'erreur 404.
-- Pas de décision sur les données : un doublon (`checksum`) est
-  signalé à l'appelant, jamais silencieusement écrasé ni ignoré.
-- Pas de décision d'autorisation : il sert le registre des clés
-  publiques ; c'est sshd (via `authorized_keys` généré depuis le
-  registre) et le serveur `inference` qui acceptent ou refusent la
-  connexion.
+- No orchestration, evaluation or aggregation logic: it
+  stores scores, it does not compute them.
+- No content interpretation: an HTTP `content` is an
+  opaque `TEXT`, including a 404 error page.
+- No decisions about the data: a duplicate (`checksum`) is
+  reported to the caller, never silently overwritten nor ignored.
+- No authorization decisions: it serves the public key
+  registry; it is sshd (via `authorized_keys` generated from the
+  registry) and the `inference` server that accept or refuse the
+  connection.
 
 ---
 
-## 2. Fonctionnalités principales
+## 2. Main features
 
-1. **Translator monté sur `/db`** : pilotable par les commandes POSIX
-   (`settrans`, `write`, `read`), interrogeable avec `cat`.
-2. **Création idempotente du schéma** : au montage, les tables
+1. **Translator mounted on `/db`**: driven by the POSIX
+   commands (`settrans`, `write`, `read`), queryable with `cat`.
+2. **Idempotent schema creation**: at mount, the tables
    `training_data`, `runs`, `run_instances`, `incidents`,
-   `users`, `access_keys` et `auth_failures` (section 6)
-   sont créées si absentes, sans jamais détruire des données
-   existantes.
-3. **Écriture d'enregistrements** : une ligne JSON soumise par
-   `write` devient une ligne de table (`insert into training_data`,
-   `insert into runs`, …) via requêtes préparées.
-4. **Lecture de requêtes** : une requête soumise par `write` (filtres,
-   tris, pagination) produit un flux de lignes JSON lisible par
-   `read` : jeux d'entraînement, historique d'exécutions, incidents.
-5. **Anti-doublon SHA-256** : la contrainte `UNIQUE` sur
-   `training_data.checksum` est exposée à l'appelant comme un statut
-   lisible (`duplicate`), pas comme une erreur POSIX fatale.
-6. **Navigation par arborescence** : `/db/runs/<id>`,
+   `users`, `access_keys` and `auth_failures` (section 6)
+   are created if absent, never destroying existing data.
+3. **Record writes**: one JSON line submitted via
+   `write` becomes a table row (`insert into training_data`,
+   `insert into runs`, …) via prepared statements.
+4. **Query reads**: a query submitted via `write` (filters,
+   sorting, pagination) produces a stream of JSON lines readable by
+   `read`: training sets, run history, incidents.
+5. **SHA-256 deduplication**: the `UNIQUE` constraint on
+   `training_data.checksum` is exposed to the caller as a
+   readable status (`duplicate`), not as a fatal POSIX error.
+6. **Tree navigation**: `/db/runs/<id>`,
    `/db/runs/<id>/instances`, `/db/training_data/<id>`,
-   `/db/users`, `/db/access_keys` … lisibles directement, en
-   miroir des tables SQL.
-7. **État et diagnostic** : `/db/status` (connexion au serveur,
-   version du schéma, compteurs), `/db/schema` (DDL en lecture).
-8. **Registre des clés SSH** : enregistrement des clés **publiques**
-   SSH nominatives du mode distant d'`inference-translator`,
-   empreintes SHA-256 anti-doublon, révocation, et journal des
-   tentatives d'authentification refusées (`auth_failures`).
+   `/db/users`, `/db/access_keys` … directly readable, mirroring
+   the SQL tables.
+7. **State and diagnostics**: `/db/status` (server connection,
+   schema version, counters), `/db/schema` (read-only DDL).
+8. **SSH key registry**: registration of **public** SSH keys
+   of the remote mode of `inference-translator`,
+   SHA-256 anti-duplicate fingerprints, revocation, and the log of
+   refused authentication attempts (`auth_failures`).
 
 ---
 
-## 3. Architecture et flux de données
+## 3. Architecture and data flows
 
-### 3.1 Vue d'ensemble
+### 3.1 Overview
 
 ```
         ┌──────────────────────────────────────┐
@@ -110,341 +109,338 @@ translator dédié, la persistance ne fait que **stocker et servir**.
         │  scheduler / supervisor /           │
         │  evaluator / aggregator             │
         └───┬────────────────────────────▲───┘
-            │ write (enregistrements,      │ read (requêtes,
-            │      requêtes)               │      résultats)
+            │ write (records,           │ read (queries,
+            │      queries)               │      results)
             ▼                             │
         ┌───────────────────────┐
         │  data-base-translator │  /db : POSIX ↔ SQL
         │  trivfs / netfs       │
         └──────────┬────────────┘
-                   │ libpq (préparé, une connexion
-                   │ par translator, pas par requête)
+                   │ libpq (prepared, one connection
+                   │ per translator, not per query)
                    ▼
              ┌────────────┐
              │ PostgreSQL │
              └────────────┘
 ```
 
-### 3.2 Flux nominal d'un enregistrement
+### 3.2 Nominal flow of a record
 
-1. L'orchestrateur monte `data-base-translator` sur `/db` (par ex.
+1. The orchestrator mounts `data-base-translator` on `/db` (e.g.
    `settrans /db /hurd/db-translator --conninfo "dbname=gnuai"`).
-2. Au démarrage, le translator vérifie la connexion, crée ou
-   réutilise le schéma (section 6), expose `/db/status`.
-3. L'orchestrateur écrit une ligne JSON :
+2. At startup, the translator checks the connection, creates or
+   reuses the schema (section 6), exposes `/db/status`.
+3. The orchestrator writes one JSON line:
    `{ "table": "runs", "row": { "descriptor": …,
    "aggregate_strategy": "majority" } }`.
-4. Le translator traduit la ligne en requête préparée, l'exécute,
-   et rend visible l'identifiant attribué :
+4. The translator turns the line into a prepared statement, runs it,
+   and makes the assigned id visible:
    `{ "ok": true, "id": 42 }`.
-5. Pour relire : l'orchestrateur écrit une requête
+5. To read back: the orchestrator writes a query
    (`{ "select": "run_instances", "where": { "run_id": 42 } }`)
-   puis lit le résultat ligne par ligne, en JSON.
+   then reads the result line by line, as JSON.
 
-### 3.2 bis Flux nominal d'une clé SSH (mode distant d'inference)
+### 3.2 bis Nominal flow of an SSH key (remote mode of inference)
 
-1. L'opérateur du cluster enregistre la clé **publique** SSH d'un
-   utilisateur : il écrit une ligne JSON sur `/db` :
+1. The cluster operator registers a user's **public** SSH key: they
+   write one JSON line to `/db`:
    `{ "table": "access_keys", "row": { "user": "claire",
-   "key_pub": "ssh-ed25519 AAAA…", "label": "portable" } }`.
-2. Le translator calcule l'empreinte SHA-256 de la clé publique,
-   l'écrit avec `key_pub` (l'unicité porte sur `fingerprint`) et
-   rend l'identifiant attribué : `{ "ok": true, "id": 7 }`.
-   Une clé publique n'est pas un secret : elle est stockée en clair.
-3. Le serveur `inference` lit le registre actif
+   "key_pub": "ssh-ed25519 AAAA…", "label": "laptop" } }`.
+2. The translator computes the SHA-256 fingerprint of the public key,
+   writes it along with `key_pub` (uniqueness is on `fingerprint`) and
+   returns the assigned id: `{ "ok": true, "id": 7 }`.
+   A public key is not a secret: it is stored in clear text.
+3. The `inference` server reads the active registry
    (`{ "select": "access_keys", "where": { "revoked": false } }`)
-   et **génère `authorized_keys` depuis ce registre** — seule
-   source de vérité des accès distants ; sshd authentifie
-   l'utilisateur à la connexion SSH.
-4. Chaque échec d'authentification SSH est journalisé par le
-   serveur `inference` :
+   and **generates `authorized_keys` from this registry** — the only
+   source of truth for remote access; sshd authenticates
+   the user at SSH connection time.
+4. Each SSH authentication failure is logged by the
+   `inference` server:
    `{ "table": "auth_failures", "row": { "fingerprint": "…",
    "origin": "10.0.0.4" } }`.
-5. Révoquer, c'est écrire une date : `{ "revoke": "access_keys",
-   "id": 7 }` positionne `revoked_at` — puis re-générer
-   `authorized_keys` ; jamais une suppression : l'audit reste
+5. Revoking is writing a date: `{ "revoke": "access_keys",
+   "id": 7 }` sets `revoked_at` — then regenerate
+   `authorized_keys`; never a deletion: the audit trail stays
    possible.
 
-### 3.3 Contrats d'interface (principe clé)
+### 3.3 Interface contracts (key principle)
 
-Le contrat `orchestrator → database` est gelé en phase 0 côté
-orchestrateur ; le contrat `inference → database` (registre de
-clés SSH) est gelé en phase 0 côté `inference-translator`. Ce dépôt
-les implémente tels quels. Chaque interaction passe par le système
-de fichiers, jamais par des sockets côté appelant, ni d'API
-propriétaire :
+The `orchestrator → database` contract is frozen in phase 0 on the
+orchestrator side; the `inference → database` contract (SSH key
+registry) is frozen in phase 0 on the `inference-translator` side. This
+repository implements them as they are. Every interaction goes through
+the filesystem, never through sockets on the caller side, nor a
+proprietary API:
 
-| Contract | Échange |
+| Contract | Exchange |
 |---|---|
-| `appelant → /db` (écriture) | `write` d'une ligne JSON : insertion (`table` + `row`) ou requête (`select` + filtres). |
-| `/db → appelant` (lecture) | `read` du résultat : lignes JSON (une par enregistrement) ou statut (`{ "ok": … }`, `{ "duplicate": … }`). |
-| `appelant → /db` (navigation) | `read` direct de `/db/runs/<id>`, `/db/training_data/<id>`, `/db/incidents`, `/db/users`, `/db/access_keys`, … sans requête préalable. |
-| `montage` | `settrans` de `/db` avec la chaîne `conninfo` libpq en argument ; nœuds gelés : `/db/status`, `/db/schema`, `/db/training_data`, `/db/runs`, `/db/run_instances`, `/db/incidents`, `/db/users`, `/db/access_keys`, `/db/auth_failures`. |
-| `inference → /db` (clés) | `write` de l'enregistrement d'une clé publique SSH (`user` + `key_pub`), d'une révocation ou d'un échec d'authentification SSH ; `read` du registre actif pour générer `authorized_keys`. |
+| `caller → /db` (write) | `write` of one JSON line: insertion (`table` + `row`) or query (`select` + filters). |
+| `/db → caller` (read) | `read` of the result: JSON lines (one per record) or status (`{ "ok": … }`, `{ "duplicate": … }`). |
+| `caller → /db` (navigation) | direct `read` of `/db/runs/<id>`, `/db/training_data/<id>`, `/db/incidents`, `/db/users`, `/db/access_keys`, … without a prior query. |
+| `mount` | `settrans` of `/db` with the libpq `conninfo` string as argument; frozen nodes: `/db/status`, `/db/schema`, `/db/training_data`, `/db/runs`, `/db/run_instances`, `/db/incidents`, `/db/users`, `/db/access_keys`, `/db/auth_failures`. |
+| `inference → /db` (keys) | `write` of an SSH public key record (`user` + `key_pub`), of a revocation or of an SSH authentication failure; `read` of the active registry to generate `authorized_keys`. |
 
 ---
 
-## 4. Décisions de conception
+## 4. Design decisions
 
-### Pourquoi un translator, et non une bibliothèque liée à l'orchestrateur ?
+### Why a translator, and not a library linked into the orchestrator?
 
-Parce que chaque responsabilité reste dans un translator dédié, et
-que l'orchestrateur ne doit connaître ni les binaires ni les
-détails d'implémentation de ses voisins. Un translator monté sur
-`/db` apporte trois garanties qu'une bibliothèque n'a pas :
+Because each responsibility stays in a dedicated translator, and
+the orchestrator must know neither the binaries nor the
+implementation details of its neighbors. A translator mounted on
+`/db` brings three guarantees that a library does not:
 
-- **remplaçabilité** : le serveur PostgreSQL (hôte, version,
-  base) peut changer sans recompiler l'orchestrateur — seul
-  `/db` et sa `conninfo` bougent ;
-- **partage** : plusieurs translators écrivent dans la même base
-  sans dépendre d'un format de liaison ;
-- **inspection** : l'état de la persistance est lisible par
-  l'utilisateur avec `cat`, comme tout le reste de la pile.
+- **replaceability**: the PostgreSQL server (host, version,
+  database) can change without recompiling the orchestrator — only
+  `/db` and its `conninfo` move;
+- **sharing**: several translators write into the same database
+  without depending on a binding format;
+- **inspection**: the state of the persistence is readable by
+  the user with `cat`, like everything else in the stack.
 
-### Zéro allocation dans les chemins chauds — et le driver SQL ?
+### Zero allocation on the hot paths — and the SQL driver?
 
-La discipline de `neuron-translator` et de l'orchestrateur
-s'applique, adaptée au driver : les requêtes préparées sont
-**allouées une fois pour toutes au montage** (schéma connu et gelé),
-les tampons de lignes JSON sont des zones contiguës pré-allouées,
-et seules les réponses volumineuses (`content` de
-`training_data`) sont servies par pages, avec un curseur de lecture.
-Aucune allocation par ligne en lecture, aucune par enregistrement en
-écriture.
+The discipline of `neuron-translator` and of the orchestrator
+applies, adapted to the driver: prepared statements are
+**allocated once and for all at mount** (the schema is known and frozen),
+the JSON line buffers are pre-allocated contiguous areas,
+and only the large responses (`content` of
+`training_data`) are served in pages, with a read cursor.
+No allocation per line on read, none per record on write.
 
-### Erreurs SQL ≠ erreurs POSIX
+### SQL errors ≠ POSIX errors
 
-Dans l'esprit `httpfs` ("un statut non-200 n'est pas une erreur
-POSIX"), les contraintes **attendues** de la base sont des données
-exploitables, pas des échecs : un doublon de `checksum` est rendu
-comme `{ "duplicate": <id existant> }` et l'appelant décide de la
-politique. Seuls les échecs de la couche transport (serveur
-injoignable, connexion perdue) remontent comme `EIO` — et dans ce
-cas le translator retente la connexion et redevient lisible, il ne
-meurt pas.
+In the `httpfs` spirit ("a non-200 status is not a
+POSIX error"), the **expected** constraints of the database are
+usable data, not failures: a `checksum` duplicate is returned
+as `{ "duplicate": <existing id> }` and the caller decides the
+policy. Only transport-layer failures (server unreachable, lost
+connection) surface as `EIO` — and in that case the translator retries
+the connection and becomes readable again, it does not die.
 
-### Verrou d'unicité des contenus
+### Content uniqueness lock
 
-L'empreinte SHA-256 est calculée par le **client** (l'orchestrateur
-possède déjà le contenu) et fournie dans la ligne JSON ; le
-translator ne fait que la vérifier (longueur, hexadécimal) et la
-confier à la contrainte `UNIQUE`. Le translator reste sans
-connaissance des contenus.
+The SHA-256 fingerprint is computed by the **client** (the orchestrator
+already holds the content) and supplied in the JSON line; the
+translator only verifies it (length, hexadecimal) and
+hands it to the `UNIQUE` constraint. The translator stays
+ignorant of the contents.
 
-### Clés SSH : publiques par nature, privées jamais vues
+### SSH keys: public by nature, private keys never seen
 
-Le registre ne stocke que des **clés publiques** SSH — ce ne sont
-pas des secrets : elles vivent en clair, avec une empreinte SHA-256
-(`fingerprint`) qui porte l'unicité et le journal des échecs. La
-partie privée ne quitte jamais la machine de l'utilisateur et ne
-traverse jamais `/db`. La révocation est une date (`revoked_at`),
-pas une suppression — l'audit reste possible. Le translator ne
-décide pas de l'autorisation : il sert le registre ; sshd
-authentifie via `authorized_keys` généré depuis ce registre, le
-serveur `inference` décide du reste.
+The registry stores only **public** SSH keys — they are
+not secrets: they live in clear text, with a SHA-256 fingerprint
+(`fingerprint`) that carries uniqueness and the failure log. The
+private part never leaves the user's machine and never
+crosses `/db`. Revocation is a date (`revoked_at`),
+not a deletion — the audit trail stays possible. The translator does
+not decide authorization: it serves the registry; sshd
+authenticates via `authorized_keys` generated from this registry, the
+`inference` server decides the rest.
 
-### Une connexion, des requêtes préparées
+### One connection, prepared statements
 
-Le MVP maintient **une seule connexion libpq** avec un jeu fixe de
-requêtes préparées (une par table et par type d'opération du
-contrat). Le pool de connexions n'arrive que si plusieurs
-translators concurrents l'exigent — mesuré avant d'être construit.
+The MVP keeps **a single libpq connection** with a fixed set of
+prepared statements (one per table and per contract operation type).
+The connection pool only arrives if several concurrent
+translators require it — measured before being built.
 
-### Le cluster dès la phase 3 : concurrence mesurée, registre anticipé
+### The cluster from phase 3 on: measured concurrency, anticipated registry
 
-Dès la phase 3, plusieurs nœuds d'un cluster orchestrateur
-écrivent et lisent **simultanément** dans `/db`. Trois décisions :
+From phase 3 on, several nodes of an orchestrator
+cluster write and read **simultaneously** in `/db`. Three decisions:
 
-1. Le **verrou sur la connexion libpq** est le mécanisme par
-   défaut ; le pool n'arrive que si les mesures l'exigent. Le
-   cluster ne force pas le pool — il le rend **mesurable**.
-2. Les tables `users` et `access_keys` sont créées dès la phase 3
-   (au lieu de la phase 5), parce que l'authentification des
-   nœuds et des utilisateurs du cluster en a besoin dès le
-   premier nœud distant. Leur exploitation complète
-   (synchronisation `authorized_keys`, journal `auth_failures`)
-   reste en phase 5.
-3. Aucune écriture ne doit laisser d'état partiel visible, quel
-   que soit le nombre d'écrivants — c'est la **transaction SQL**
-   qui le garantit, pas la topologie du cluster.
+1. The **lock on the libpq connection** is the default
+   mechanism; the pool only arrives if measurements require it. The
+   cluster does not force the pool — it makes it **measurable**.
+2. The `users` and `access_keys` tables are created as early as phase 3
+   (instead of phase 5), because the authentication of
+   cluster nodes and users needs them from the
+   first remote node. Their full exploitation
+   (`authorized_keys` synchronization, `auth_failures` log)
+   stays in phase 5.
+3. No write must leave a partially visible state, whatever
+   the number of writers — it is the **SQL transaction**
+   that guarantees it, not the cluster topology.
 
 ---
 
 ## 5. Phases
 
-Chaque phase a un livrable, des critères d'acceptation et une
-dépendance explicite sur la précédente. Le schéma SQL (section 6)
-est **gelé côté orchestrateur en phase 0** pour les tables
-d'orchestration, et **gelé côté inference-translator en phase 0**
-pour le registre de clés SSH ; ce dépôt les implémente tels quels
-et ne les modifie pas sans revue conjointe.
+Each phase has a deliverable, acceptance criteria and an
+explicit dependency on the previous one. The SQL schema (section 6)
+is **frozen on the orchestrator side in phase 0** for the
+orchestration tables, and **frozen on the inference-translator side in phase 0**
+for the SSH key registry; this repository implements them as they are
+and does not modify them without a joint review.
 
-### Phase 0 — Spécification et contrats (avant tout code)
+### Phase 0 — Specification and contracts (before any code)
 
-- Reprise du contrat `orchestrator → database` gelé par
-  `orchestrator-translator` (section 3.3) ; du même coup, gel du
-  format d'échange : lignes JSON simples, une instruction par
-  ligne, une réponse par ligne.
-- Reprise du contrat `inference → database` (registre des clés
-  SSH du mode distant) proposé par `inference-translator`
-  (sa phase 0) : tables `users`, `access_keys`,
-  `auth_failures` (section 6), opérations d'enregistrement de clé
-  publique, de synchronisation `authorized_keys`, de révocation et
-  de journalisation des échecs SSH.
-- Gel de l'arborescence `/db` : `status`, `schema`,
+- Takeover of the `orchestrator → database` contract frozen by
+  `orchestrator-translator` (section 3.3); at the same time, freezing of the
+  exchange format: simple JSON lines, one instruction per
+  line, one response per line.
+- Takeover of the `inference → database` contract (SSH key
+  registry of the remote mode) proposed by `inference-translator`
+  (its phase 0): tables `users`, `access_keys`,
+  `auth_failures` (section 6), public key registration, `authorized_keys`
+  synchronization, revocation and SSH failure logging operations.
+- Freezing of the `/db` tree: `status`, `schema`,
   `training_data`, `runs`, `run_instances`, `incidents`,
-  `users`, `access_keys`, `auth_failures`, puis
-  navigation par identifiant.
-- Implémentation de référence du schéma SQL de la section 6 (fichier
-  `schema.sql`, source de vérité partagée avec l'orchestrateur et
-  l'interface).
-- Convention d'arguments de montage : `conninfo` libpq, options de
-  migration (`create`, `verify`, `readonly`).
-- **Livrable** : `SPEC.md` + squelette de code compilable.
-- **Acceptation** : revue croisée du contrat avec
-  `orchestrator-translator` — notamment que le périmètre minimal
-  requis par sa phase 1 (création du schéma + écriture de `runs` et
-  `run_instances`) est couvert sans réserve — et revue croisée du
-  registre de clés SSH avec `inference-translator` — le périmètre
-  requis par sa phase 5 (enregistrement, synchronisation
-  `authorized_keys`, révocation, journal des échecs) est couvert
-  sans réserve.
+  `users`, `access_keys`, `auth_failures`, then
+  navigation by id.
+- Reference implementation of the SQL schema of section 6 (file
+  `schema.sql`, source of truth shared with the orchestrator and
+  the interface).
+- Mount argument convention: libpq `conninfo`, migration
+  options (`create`, `verify`, `readonly`).
+- **Deliverable**: `SPEC.md` + compilable code skeleton.
+- **Acceptance**: cross review of the contract with
+  `orchestrator-translator` — in particular that the minimal scope
+  required by its phase 1 (schema creation + writing of `runs` and
+  `run_instances`) is covered without reservation — and cross review of the
+  SSH key registry with `inference-translator` — the scope
+  required by its phase 5 (registration, `authorized_keys`
+  synchronization, revocation, failure log) is covered
+  without reservation.
 
-### Phase 1 — MVP : schéma + écritures
+### Phase 1 — MVP: schema + writes
 
-- Connexion libpq au montage, création idempotente du schéma
-  (`CREATE TABLE IF NOT EXISTS`), `/db/status` lisible.
-- Écriture de `runs`, `run_instances` et `training_data` via
-  requêtes préparées, avec retour de l'identifiant attribué.
-- Signalement du doublon `checksum` comme statut `duplicate`.
-- **Livrable** : `data-base-translator` compilable sous Hurd, monté
-  sur `/db`, capable d'enregistrer une exécution complète de
-  l'orchestrateur.
-- **Acceptation** : la phase 1 d'`orchestrator-translator`
-  (exécution avec 2 et 8 instances de `neuron-translator`) persiste
-  ses `runs`/`run_instances` via ce translator, et les lignes sont
-  visibles côté SQL ; `make check` vert.
+- libpq connection at mount, idempotent schema creation
+  (`CREATE TABLE IF NOT EXISTS`), readable `/db/status`.
+- Writing of `runs`, `run_instances` and `training_data` via
+  prepared statements, with the assigned id returned.
+- Reporting of the `checksum` duplicate as a `duplicate` status.
+- **Deliverable**: `data-base-translator` compilable under Hurd, mounted
+  on `/db`, able to record a complete run of the
+  orchestrator.
+- **Acceptance**: phase 1 of `orchestrator-translator`
+  (a run with 2 and 8 `neuron-translator` instances) persists
+  its `runs`/`run_instances` through this translator, and the rows are
+  visible on the SQL side; `make check` green.
 
-### Phase 2 — Incidents et lectures
+### Phase 2 — Incidents and reads
 
-- Écriture de `incidents` (crash, timeout, restart) — le supervisor
-  de la phase 2 de l'orchestrateur persiste chaque incident dès sa
-  détection.
-- Requêtes en lecture : `select` avec filtres simples et tri
-  (`where`, `order`), flux de lignes JSON en `read`.
-- `/db/runs/<id>` et `/db/runs/<id>/instances` navigables
-  directement.
-- **Livrable** : contrat `read` complet du gel de phase 0.
-- **Acceptation** : l'historique d'une exécution survivante à une
-  perte d'instance (phase 2 orchestrateur) est relu intégralement
-  depuis `/db` : le run, ses instances, l'incident.
+- Writing of `incidents` (crash, timeout, restart) — the supervisor
+  of the orchestrator's phase 2 persists each incident as soon as it is
+  detected.
+- Read queries: `select` with simple filters and sorting
+  (`where`, `order`), JSON line stream in `read`.
+- `/db/runs/<id>` and `/db/runs/<id>/instances` directly
+  navigable.
+- **Deliverable**: complete `read` contract of the phase 0 freeze.
+- **Acceptance**: the history of a run that survived the
+  loss of an instance (orchestrator phase 2) is read back in full
+  from `/db`: the run, its instances, the incident.
 
-### Phase 3 — Acquisition réseau servie : `training_data`
+### Phase 3 — Served network acquisition: `training_data`
 
-- Support des gros contenus : écriture et lecture paginées du champ
-  `content`, curseur de lecture POSIX, empreinte vérifiée.
-- Archivage des contenus récupérés via `httpfs-translator`
-  (y compris les 404, avec `http_status`) avant leur utilisation.
-- Requêtes par plage de date, par statut HTTP, par absence en base
-  (`checksum` connu ?) pour permettre l'anti-doublon côté
-  orchestrateur **avant** téléchargement.
-- **Mode cluster dès cette phase** : écritures et lectures
-  concurrentes de plusieurs nœuds d'un cluster — verrou sur la
-  connexion libpq partagée, pool de connexions si les mesures
-  l'exigent, une vue cohérente par lecteur. Création anticipée
-  des tables `users` et `access_keys` (section 6) dès cette
-  phase, pour l'authentification des nœuds et des utilisateurs
-  du cluster ; leur exploitation complète (synchronisation
-  `authorized_keys`, journal `auth_failures`) reste en phase 5.
-- **Livrable** : une tâche complète de la phase 3 orchestrateur
-  ("prompt → URL → contenu → N réseaux → résultat") archivée et
-  relue uniquement via `/db`.
-- **Acceptation** : les deux traces d'une démonstration orchestrateur
-  (URL réelle + URL en 404) sont présentes dans `training_data`,
-  relues depuis `/db` sans accès réseau. La démonstration tourne
-  sur un cluster de **deux nœuds** écrivant simultanément dans
-  `/db`, sans état partiel visible.
+- Support for large contents: paginated write and read of the
+  `content` field, POSIX read cursor, verified fingerprint.
+- Archiving of the contents fetched via `httpfs-translator`
+  (including 404s, with `http_status`) before their use.
+- Queries by date range, by HTTP status, by absence in the database
+  (is the `checksum` known?) to allow deduplication on the
+  orchestrator side **before** downloading.
+- **Cluster mode from this phase on**: concurrent writes and reads
+  from several nodes of a cluster — lock on the
+  shared libpq connection, connection pool if measurements
+  require it, one coherent view per reader. Early creation
+  of the `users` and `access_keys` tables (section 6) from this
+  phase on, for the authentication of cluster nodes and users;
+  their full exploitation (`authorized_keys`
+  synchronization, `auth_failures` log) stays in phase 5.
+- **Deliverable**: a complete orchestrator phase 3 task
+  ("prompt → URL → content → N networks → result") archived and
+  read back only via `/db`.
+- **Acceptance**: the two traces of an orchestrator demonstration
+  (real URL + 404 URL) are present in `training_data`,
+  read back from `/db` without network access. The demonstration runs
+  on a cluster of **two nodes** writing simultaneously to
+  `/db`, with no partially visible state.
 
-### Phase 4 — Rejouabilité : exports et historique
+### Phase 4 — Replayability: exports and history
 
-- Export d'un jeu d'entraînement archivé sous forme de flux de
-  vecteurs d'entrée rejouables (`replay` de la phase 4
-  orchestrateur, réseau coupé).
-- Historique et statistiques : performances par topologie calculées
-  **en SQL** à partir de `run_instances` (le translator agrège des
-  lignes, il n'évalue pas), servies comme lignes JSON.
-- Pagination et limites de mémoire bornées sur toutes les lectures.
-- **Livrable** : commandes d'export et d'historique du contrat.
-- **Acceptation** : rejouer une tâche de la phase 3 orchestrateur à
-  partir des seules données lues via `/db`.
+- Export of an archived training set as a stream of
+  replayable input vectors (`replay` of the orchestrator's phase 4,
+  network off).
+- History and statistics: performance per topology computed
+  **in SQL** from `run_instances` (the translator aggregates
+  rows, it does not evaluate), served as JSON lines.
+- Pagination and bounded memory limits on all reads.
+- **Deliverable**: export and history commands of the contract.
+- **Acceptance**: replay an orchestrator phase 3 task
+  from the data read via `/db` only.
 
-### Phase 5 — Registre des clés SSH (mode distant d'inference-translator)
+### Phase 5 — SSH key registry (remote mode of inference-translator)
 
-- Écriture de `users` et `access_keys` : enregistrement d'une clé
-  **publique** SSH nominative, empreinte SHA-256 calculée par le
-  translator, unicité sur `fingerprint`.
-- Lecture du registre actif par le serveur `inference` pour
-  **générer `authorized_keys`** — le registre est la seule source
-  de vérité des accès distants.
-- Révocation par simple écriture d'une date (`revoked_at`) puis
-  re-génération de `authorized_keys` : révoquer un utilisateur ne
-  touche ni ses autres clés, ni les autres utilisateurs ; l'audit
-  reste complet.
-- Journal des échecs d'authentification SSH : chaque connexion
-  refusée devient une ligne `auth_failures` (empreinte soumise,
-  origine, horodatage).
-- Navigation : `/db/users`, `/db/access_keys` lisibles
-  directement.
-- **Livrable** : registre de clés complet, servi uniquement via
+- Writing of `users` and `access_keys`: registration of a
+  **public** named SSH key, SHA-256 fingerprint computed by the
+  translator, uniqueness on `fingerprint`.
+- Read of the active registry by the `inference` server to
+  **generate `authorized_keys`** — the registry is the only source
+  of truth for remote access.
+- Revocation by simply writing a date (`revoked_at`) then
+  regenerating `authorized_keys`: revoking a user touches
+  neither their other keys nor the other users; the audit
+  stays complete.
+- SSH authentication failure log: each refused connection
+  becomes an `auth_failures` row (submitted fingerprint,
+  origin, timestamp).
+- Navigation: `/db/users`, `/db/access_keys` directly
+  readable.
+- **Deliverable**: complete key registry, served only via
   `/db`.
-- **Acceptation** : une session SSH authentifiée par une clé du
-  registre accède au serveur `inference` (phase 5
-  d'`inference-translator`) ; une clé révoquée ou inconnue est
-  refusée, chaque refus est journalisé, et aucune clé privée
-  n'apparaît dans la base.
+- **Acceptance**: an SSH session authenticated by a key from the
+  registry reaches the `inference` server (phase 5
+  of `inference-translator`); a revoked or unknown key is
+  refused, each refusal is logged, and no private key
+  appears in the database.
 
-### Phase 6 — Durcissement, tests, CI
+### Phase 6 — Hardening, tests, CI
 
-- Reconnexion automatique au serveur PostgreSQL, comportement en
-  lecture seule documenté, requêtes bornées (limites imposées aux
-  filtres), journalisation des échecs transport.
-- Suite de tests déterministes : schéma embarqué sur instance
-  PostgreSQL jetable (conteneur ou VM), tests de doublons, de
-  pagination, de reconnexion, d'enregistrement/révocation de clés
-  SSH, tests de charge (des dizaines de milliers de lignes).
-- CI sous QEMU GNU/Hurd, pilotée par le sandbox
+- Automatic reconnection to the PostgreSQL server, documented
+  read-only behavior, bounded queries (limits imposed on the
+  filters), transport failure logging.
+- Deterministic test suite: embedded schema on a disposable
+  PostgreSQL instance (container or VM), tests for duplicates,
+  pagination, reconnection, SSH key registration/revocation,
+  load tests (tens of thousands of rows).
+- CI under QEMU GNU/Hurd, driven by the sandbox
   [gnu-ai/mistral-vm-debian-hurd](https://github.com/gnu-ai/mistral-vm-debian-hurd).
-- Documentation utilisateur et architecture (`docs/architecture.md`).
-- **Livrable** : version 1.0.
+- User and architecture documentation (`docs/architecture.md`).
+- **Deliverable**: version 1.0.
 
-### Phase 7 — `training_data` comme mémoire du LLM
+### Phase 7 — `training_data` as the LLM's memory
 
-- `training_data` servie en lecture paginée et bornée pour l'ancrage :
-  recherche par mots-clés des extraits cités dans `params.context`
-  (inference phase 9) et servis à `/reply` (phase 10).
-- Table de feedback : `/good` / `/bad` du client écrivent la paire
-  {prompt, réponse, note} ; `/entrainement --from-feedback` la réingère
-  et versionne le modèle `.nn` — la boucle `/db` → `.nn` → `/llm1…N` →
-  `/reply` se ferme.
-- **Livrable** : lectures paginées de `training_data` + table feedback +
-  procédures.
-- **Acceptation** : chaque réponse citée est relisible en POSIX pur
-  (`cat /db/training_data/<id>`, checksum SHA-256 vérifiable) ;
-  `make check` vert.
-- **Dépend de** : phases 1–3 + inference phases 9–10.
+- `training_data` served in paginated, bounded reads for grounding:
+  keyword search of the excerpts cited in `params.context`
+  (inference phase 9) and served to `/reply` (phase 10).
+- Feedback table: the client's `/good` / `/bad` write the pair
+  {prompt, response, rating}; `/entrainement --from-feedback` re-ingests
+  it and versions the `.nn` model — the loop `/db` → `.nn` → `/llm1…N` →
+  `/reply` closes.
+- **Deliverable**: paginated reads of `training_data` + feedback table +
+  procedures.
+- **Acceptance**: every cited response is readable in pure
+  POSIX (`cat /db/training_data/<id>`, verifiable SHA-256 checksum);
+  `make check` green.
+- **Depends on**: phases 1–3 + inference phases 9–10.
 
 ---
 
-## 6. Schéma PostgreSQL (gelé côté orchestrateur et inference, implémenté ici)
+## 6. PostgreSQL schema (frozen on the orchestrator and inference sides, implemented here)
 
-Ce schéma est la source de vérité partagée avec
-`orchestrator-translator` (sa section 6) pour les tables
-d'orchestration, et avec `inference-translator` (sa section 3.5)
-pour le registre de clés SSH. Toute évolution est décidée en revue
-conjointe, jamais unilatéralement.
+This schema is the source of truth shared with
+`orchestrator-translator` (its section 6) for the
+orchestration tables, and with `inference-translator` (its section 3.5)
+for the SSH key registry. Any evolution is decided in a
+joint review, never unilaterally.
 
 ```sql
--- Données d'entraînement récupérées sur le net
+-- Training data fetched from the network
 CREATE TABLE IF NOT EXISTS training_data (
     id          BIGSERIAL PRIMARY KEY,
     source_url  TEXT NOT NULL,
@@ -454,20 +450,20 @@ CREATE TABLE IF NOT EXISTS training_data (
     checksum    CHAR(64) NOT NULL UNIQUE      -- SHA-256, anti-doublon
 );
 
--- Chaque exécution orchestrée
+-- Each orchestrated run
 CREATE TABLE IF NOT EXISTS runs (
     id          BIGSERIAL PRIMARY KEY,
     started_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    descriptor  JSONB NOT NULL,               -- descripteur de tâche
+    descriptor  JSONB NOT NULL,               -- task descriptor
     final_output JSONB,
     aggregate_strategy TEXT NOT NULL
 );
 
--- Une ligne par instance de neuron-translator dans une exécution
+-- One row per neuron-translator instance in a run
 CREATE TABLE IF NOT EXISTS run_instances (
     id          BIGSERIAL PRIMARY KEY,
     run_id      BIGINT NOT NULL REFERENCES runs(id),
-    topology    TEXT NOT NULL,                -- ex. "10,20,5"
+    topology    TEXT NOT NULL,                -- e.g. "10,20,5"
     seed        BIGINT,
     input       JSONB NOT NULL,
     output      JSONB,
@@ -475,7 +471,7 @@ CREATE TABLE IF NOT EXISTS run_instances (
     status      TEXT NOT NULL                 -- ok | failed | timeout
 );
 
--- Historique des défaillances (supervisor)
+-- History of failures (supervisor)
 CREATE TABLE IF NOT EXISTS incidents (
     id          BIGSERIAL PRIMARY KEY,
     run_id      BIGINT REFERENCES runs(id),
@@ -484,106 +480,106 @@ CREATE TABLE IF NOT EXISTS incidents (
     detected_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Utilisateurs autorisés au mode distant (inference-translator)
+-- Users allowed in the remote mode (inference-translator)
 CREATE TABLE IF NOT EXISTS users (
     id          BIGSERIAL PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Clés publiques SSH nominatives (inference-translator) : une clé
--- publique n'est pas un secret, elle vit en clair ; l'empreinte
--- SHA-256 porte l'unicité
+-- Named public SSH keys (inference-translator): a public key
+-- is not a secret, it lives in clear text; the
+-- SHA-256 fingerprint carries uniqueness
 CREATE TABLE IF NOT EXISTS access_keys (
     id          BIGSERIAL PRIMARY KEY,
     user_id     BIGINT NOT NULL REFERENCES users(id),
-    key_pub     TEXT NOT NULL,                -- clé publique SSH
-    fingerprint CHAR(64) NOT NULL UNIQUE,     -- SHA-256 de la clé
-    label       TEXT,                         -- ex. "portable de Claire"
+    key_pub     TEXT NOT NULL,                -- SSH public key
+    fingerprint CHAR(64) NOT NULL UNIQUE,     -- SHA-256 of the key
+    label       TEXT,                         -- e.g. "Claire's laptop"
     issued_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    revoked_at  TIMESTAMPTZ                   -- NULL = clé active
+    revoked_at  TIMESTAMPTZ                   -- NULL = active key
 );
 
--- Journal des tentatives d'authentification SSH refusées (inference)
+-- Log of refused SSH authentication attempts (inference)
 CREATE TABLE IF NOT EXISTS auth_failures (
     id          BIGSERIAL PRIMARY KEY,
-    fingerprint CHAR(64),                      -- NULL si clé invalide
-    origin      TEXT,                         -- adresse d'origine
+    fingerprint CHAR(64),                      -- NULL if invalid key
+    origin      TEXT,                         -- origin address
     refused_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```
 
 ---
 
-## 7. Contraintes et conventions techniques
+## 7. Technical constraints and conventions
 
-- **Langue du code et des commentaires** : anglais, style Claude
-  Delannoy (commentaires abondants), en cohérence avec
-  `neuron-translator` et `orchestrator-translator`.
-- **C23 / POSIX.1-2008**, bibliothèques Hurd (`trivfs` pour le MVP,
-  `netfs` dès que la navigation par identifiant s'étoffe).
-- **`libpq` uniquement**, requêtes préparées, aucune construction de
-  SQL par concaténation : les lignes JSON du contrat sont mappées
-  sur des paramètres, jamais interpolées.
-- **Zéro allocation dans les chemins chauds** : requêtes préparées
-  au montage, zones contiguës pré-allouées, lectures paginées.
-- **Multitâche et multi-utilisateurs** : le translator doit servir
-  plusieurs appelants et plusieurs utilisateurs **simultanément** —
-  requêtes concurrentes sérialisées proprement (verrou sur la
-  connexion libpq partagée), curseur de lecture paginé propre à
-  chaque lecteur, aucun état global non protégé ; c'est cette
-  exigence qui décide, mesures à l'appui, du passage d'une
-  connexion unique au pool de connexions.
-- **Contraintes SQL ≠ erreurs POSIX** : doublon, absence de ligne,
-  champ manquant sont des statuts lisibles (`duplicate`, `empty`,
-  `invalid`), seuls les échecs de transport remontent en `EIO`.
-- **Clés privées jamais vues** : le registre ne stocke que des clés
-  publiques SSH (en clair — nature publique) et leurs empreintes
-  SHA-256 ; une clé privée ne traverse jamais `/db`.
-- Chaque translator reste remplaçable : l'orchestrateur ne connaît
-  que `/db` et le contrat d'échange, jamais ce binaire.
+- **Language of code and comments**: English, Claude
+  Delannoy style (abundant comments), in coherence with
+  `neuron-translator` and `orchestrator-translator`.
+- **C23 / POSIX.1-2008**, Hurd libraries (`trivfs` for the MVP,
+  `netfs` as soon as navigation by id grows).
+- **`libpq` only**, prepared statements, no SQL built
+  by concatenation: the contract's JSON lines are mapped
+  onto parameters, never interpolated.
+- **Zero allocation on the hot paths**: prepared statements
+  at mount, pre-allocated contiguous areas, paginated reads.
+- **Multi-threaded and multi-user**: the translator must serve
+  several callers and several users **simultaneously** —
+  concurrent queries properly serialized (lock on the
+  shared libpq connection), paginated read cursor specific to
+  each reader, no unprotected global state; it is this
+  requirement that decides, backed by measurements, the move from a
+  single connection to a connection pool.
+- **SQL constraints ≠ POSIX errors**: duplicate, missing row,
+  missing field are readable statuses (`duplicate`, `empty`,
+  `invalid`), only transport failures surface as `EIO`.
+- **Private keys never seen**: the registry stores only
+  public SSH keys (in clear text — they are public by nature) and their
+  SHA-256 fingerprints; a private key never crosses `/db`.
+- Each translator stays replaceable: the orchestrator knows
+  only `/db` and the exchange contract, never this binary.
 
-### Stratégie de tests unitaires
+### Unit test strategy
 
-- **Harnais maison minimal** : macros `CHECK` et compteurs en
-  C23/POSIX, zéro framework externe — même convention que
-  `tests/test_neuron.c` (`neuron-translator`) et la suite
-  d'`httpfs-translator` ; `make check` est la cible standard, exigée
-  par les critères d'acceptation.
-- **Instance jetable** : la suite crée et détruit sa propre base de
-  test (schéma idempotent, section 6) — aucun test n'écrit dans une
-  base réelle ; ici pas de backend mémoire : c'est PostgreSQL ou
-  rien, dès la phase 1.
-- **Contraintes comme statuts** : doublon de `checksum`, absence de
-  ligne, champ manquant sont testés comme des réponses lisibles
-  (`duplicate`, `empty`, `invalid`), jamais comme des erreurs.
-- **Transaction sur chaque écriture** : à la manière des tests de
-  persistance de `neuron-translator` (fichier tronqué, magie
-  corrompue, octets traînants), un échec en cours de traitement ne
-  doit jamais laisser d'état partiel visible côté `/db`.
-- **Pagination bornée** : lectures paginées vérifiées sur des
-  contenus volumineux générés, mémoire mesurée.
+- **Minimal home-made harness**: `CHECK` macros and counters in
+  C23/POSIX, zero external framework — same convention as
+  `tests/test_neuron.c` (`neuron-translator`) and the
+  `httpfs-translator` suite; `make check` is the standard target, required
+  by the acceptance criteria.
+- **Disposable instance**: the suite creates and destroys its own
+  test database (idempotent schema, section 6) — no test writes into a
+  real database; here no memory backend: it is PostgreSQL or
+  nothing, from phase 1 on.
+- **Constraints as statuses**: `checksum` duplicate, missing
+  row, missing field are tested as readable responses
+  (`duplicate`, `empty`, `invalid`), never as errors.
+- **Transaction on every write**: in the manner of the
+  `neuron-translator` persistence tests (truncated file, corrupted
+  magic, trailing bytes), a failure mid-processing must
+  never leave a partially visible state on the `/db` side.
+- **Bounded pagination**: paginated reads verified on generated
+  large contents, memory measured.
 
 ---
 
-## 8. Jalons synthétiques
+## 8. Synthetic milestones
 
-| Phase | Contenu | Dépend de | Attendu par (pile) |
+| Phase | Content | Depends on | Expected by (stack) |
 |---|---|---|---|
-| 0 | Spécification, contrats, `schema.sql` | — | orchestrateur phase 0, inference phase 0 |
-| 1 | MVP : schéma + écritures `runs`/`run_instances`/`training_data` | 0 | orchestrateur phase 1 |
-| 2 | `incidents` + requêtes de lecture | 1 | orchestrateur phase 2 |
-| 3 | Gros contenus, anti-doublon avant téléchargement | 1 | orchestrateur phase 3 |
-| 4 | Rejouabilité, exports, historique SQL | 2, 3 | orchestrateur phase 4 |
-| 5 | Registre de clés SSH : `users`, `access_keys`, `auth_failures` | 1 | inference phase 5 |
-| 6 | Durcissement, CI Hurd, v1.0 | 1–5 | orchestrateur phase 6, inference phase 7 |
-| 7 | `training_data` servie pour l'ancrage + feedback `/good`/`/bad` | 3 + inference 9–10 | pile LLM |
+| 0 | Specification, contracts, `schema.sql` | — | orchestrator phase 0, inference phase 0 |
+| 1 | MVP: schema + writes `runs`/`run_instances`/`training_data` | 0 | orchestrator phase 1 |
+| 2 | `incidents` + read queries | 1 | orchestrator phase 2 |
+| 3 | Large contents, deduplication before download | 1 | orchestrator phase 3 |
+| 4 | Replayability, exports, SQL history | 2, 3 | orchestrator phase 4 |
+| 5 | SSH key registry: `users`, `access_keys`, `auth_failures` | 1 | inference phase 5 |
+| 6 | Hardening, Hurd CI, v1.0 | 1–5 | orchestrator phase 6, inference phase 7 |
+| 7 | `training_data` served for grounding + `/good`/`/bad` feedback | 3 + inference 9–10 | LLM stack |
 
-Les jalons 1→2 et 1→3 peuvent avancer en parallèle, comme les fils
-de travail de l'orchestrateur. La base de données n'est pas un
-chantier en soi : c'est une propriété permanente de la pile — ce
-dépôt ne fait qu'implémenter fidèlement les contrats et le schéma
-gelés ensemble, puis les servir vite, sans fuite, et sans jamais
-décider à la place de l'appelant. Le registre de clés SSH suit la
-même règle : le translator sert le registre, sshd authentifie, le
-serveur `inference` décide.
+Milestones 1→2 and 1→3 can advance in parallel, like the
+orchestrator's workstreams. The database is not a
+construction site in itself: it is a permanent property of the stack — this
+repository only faithfully implements the contracts and the schema
+frozen together, then serves them fast, without leaks, and without ever
+deciding in place of the caller. The SSH key registry follows the
+same rule: the translator serves the registry, sshd authenticates, the
+`inference` server decides.

@@ -35,8 +35,8 @@ check() {
 check '(status)'                        '^{"connected":'
 check '(spec "lisp")'                   '"command": "spec"'
 check '(spec #:name "lisp")'            '"srfi_count": 75'
-# (curate ...) valide mais sans PostgreSQL le transport échoue (pas de
-# ligne de réponse) : le parse est couvert par le cas invalide ci-dessous.
+# (curate ...) is valid but without PostgreSQL the transport fails (no
+# response line): the parse is covered by the invalid case below.
 check "'(status)"                        '^{"connected":'
 check '(quote status)'                   '^{"connected":'
 check "'(spec \"lisp\")"                '"srfi_count": 75'

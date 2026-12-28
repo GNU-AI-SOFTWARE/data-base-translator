@@ -14,24 +14,24 @@
 
 /*
  * ---------------------------------------------------------------------
- *  NOTE DU DÉVELOPPEUR (style Delannoy)
+ *  DEVELOPER'S NOTE (Delannoy style)
  * ---------------------------------------------------------------------
- *  Rôle de ce fichier : le contrat gelé de /db.  Chaque ligne écrite
- *  sur /db est une instruction JSON (insert/select/...) ; ce fichier
- *  la découpe en champs typés (F_STR/F_NUM/F_RAW/F_NULL) à l'aide
- *  d'une ARÈNE (scratch) dont la taille est celle de la ligne : une
- *  chaîne décodée ne peut jamais déborder.
+ *  Role of this file: the frozen contract of /db.  Each line written
+ *  to /db is a JSON instruction (insert/select/...) ; this file
+ *  splits it into typed fields (F_STR/F_NUM/F_RAW/F_NULL) using
+ *  an ARENA (scratch) whose size is that of the line: a decoded
+ *  string can never overflow.
  *
- *  Deux pièges corrigés après audit :
- *    - parse_string() renvoie un pointeur DANS L'ARÈNE, pas dans la
- *      ligne : reutiliser ce pointeur comme un offset dans sc.s était
- *      de l'arithmétique entre objets distincts (UB + lecture OOB) —
- *      on utilise directement la chaîne décodée (sel_where_col) ;
- *    - le détail d'une réponse "invalid" est du texte contrôlé par le
- *      client : il est échappé (json_escape_into) avant d'entrer dans
- *      le JSON de réponse, sinon injection JSON.
- *  Les champs entiers (run_id, version, limit) exigent des chiffres
- *  purs : "1.5" est rejeté, pas tronqué.
+ *  Two pitfalls fixed after audit:
+ *    - parse_string() returns a pointer INTO THE ARENA, not into the
+ *      line: reusing that pointer as an offset into sc.s was
+ *      arithmetic between distinct objects (UB + OOB read) —
+ *      the decoded string is used directly (sel_where_col) ;
+ *    - the detail of an "invalid" response is client-controlled text:
+ *      it is escaped (json_escape_into) before entering the
+ *      response JSON, otherwise JSON injection.
+ *  Integer fields (run_id, version, limit) require pure digits:
+ *  "1.5" is rejected, not truncated.
  * ---------------------------------------------------------------------
  */
 #include "contract.h"

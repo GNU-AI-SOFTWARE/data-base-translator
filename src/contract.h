@@ -42,8 +42,8 @@ enum dbt_kind
     DBT_REQ_SELECT,        /* {"select": ..., "where": {...}, "limit": n} */
     DBT_REQ_CURATE,        /* {"command": "curate", ...} — phase 7.2 */
     DBT_REQ_SPEC,          /* {"command": "spec", "name": "lisp"} — reference */
-                           /*  standard embarquee (version dev), ex. le  */
-                           /*  R7RS du langage Scheme                      */
+                           /*  embedded reference standard (dev version),  */
+                           /*  e.g. the R7RS of the Scheme language        */
   };
 
 /* --- Tables addressable in phase 1 ---------------------------------- */
