@@ -150,6 +150,11 @@ s_value (struct ssc *sc)
   c = s_peek (sc);
   if (c == '\0')
     return v;
+  if (c == '\'')                              /* Lisp quote: 'x = (quote x) */
+    {
+      sc->pos++;
+      return s_value (sc);
+    }
   if (c == ')')
     {
       sc->pos++;
@@ -210,6 +215,17 @@ s_value (struct ssc *sc)
     if (end != tok && *end == '\0')
       {
         v.kind = SVAL_NUM; v.num = d;
+        return v;
+      }
+    /* Lisp booleans: t = true, nil = false. */
+    if (strcmp (tok, "t") == 0)
+      {
+        v.kind = SVAL_BOOL; v.boolean = 1;
+        return v;
+      }
+    if (strcmp (tok, "nil") == 0)
+      {
+        v.kind = SVAL_BOOL; v.boolean = 0;
         return v;
       }
     v.kind = SVAL_SYM; v.str = tok;
@@ -276,6 +292,11 @@ dbt_parse_scheme (const char *line, size_t len,
   sc.used = 0;
 
   s_skip_ws (&sc);
+  if (s_peek (&sc) == '\'')                     /* leading quote: '(status) */
+    {
+      sc.pos++;
+      s_skip_ws (&sc);
+    }
   if (s_peek (&sc) != '(')
     return 0;                                   /* pas du scheme */
   sc.pos++;
@@ -285,6 +306,19 @@ dbt_parse_scheme (const char *line, size_t len,
     {
       s_fail (req, DBT_INVALID_JSON, "(");
       return -1;
+    }
+
+  /* Lisp form (quote x): the quoted symbol IS the command. */
+  if (strcmp (cmd, "quote") == 0)
+    {
+      struct sval q = s_value (&sc);
+
+      if (q.kind != SVAL_SYM)
+        {
+          s_fail (req, DBT_INVALID_VALUE, "quote");
+          return -1;
+        }
+      cmd = q.str;
     }
 
   if (strcmp (cmd, "status") == 0)

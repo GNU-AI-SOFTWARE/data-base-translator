@@ -1256,7 +1256,7 @@ dbt_parse (const char *line, size_t len,
    * S-expression (syntaxe R7RS) starting with '(': same commands,
    * same keyword names with the '#:' prefix. */
   skip_ws (&sc);
-  if (peek (&sc) == '(')
+  if (peek (&sc) == '(' || peek (&sc) == '\'')
     {
       int r = dbt_parse_scheme (line, len, scratch, scratch_cap, req);
       if (r != 0)
