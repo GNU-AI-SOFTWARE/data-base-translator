@@ -321,10 +321,11 @@ test_select (void)
   CHECK (req.invalid == DBT_INVALID_KEY);
   CHECK_STR (req.invalid_detail, "row");
 
-  /* The limit is capped. */
-  parse ("{\"select\": \"runs\", \"limit\": 999999}");
+  /* The limit is capped (P0-1 review 2026-12-22: ceiling raised from
+   * 4096 to 1M so recently ingested training rows stay visible). */
+  parse ("{\"select\": \"runs\", \"limit\": 999999999}");
   CHECK (req.kind == DBT_REQ_SELECT);
-  CHECK (req.sel_limit == 4096);
+  CHECK (req.sel_limit == 1000000);
 
   /* Optional row order: only "id DESC" is accepted (4.5 robustness:
    * crash recovery scans the most recent rows first). */
