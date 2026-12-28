@@ -92,3 +92,4 @@ src/db-translator
 # Never commit build products
 /src/db-translator-repl
 /tests/test_contract
+src/agents_data.*
