@@ -116,6 +116,23 @@ register_tenant (void)
   return tid;
 }
 
+/* Phase 9.2 defense in depth: the translator connects as the operator
+ * role, which BYPASSes RLS — so RLS alone never filters the
+ * translator's OWN reads.  Every select/scan/lookup below therefore
+ * carries an explicit tenant predicate, with the tenant id as a bound
+ * parameter: "tenant_id IS NOT DISTINCT FROM $n" (the row id of the
+ * current tenant).  For the system tenant (UID 0) the parameter is
+ * SQL NULL, i.e. the predicate is "tenant_id IS NULL" (system rows
+ * only).  Returns NULL (SQL NULL) for the system tenant. */
+static const char *
+tenant_param (char *buf, size_t n)
+{
+  if (pg.tenant_id == 0)
+    return NULL;  /* system tenant: matches tenant_id IS NULL */
+  snprintf (buf, n, "%ld", pg.tenant_row_id);
+  return buf;
+}
+
 /* Statement names of the frozen set (see prepare_statements). */
 #define STMT_INS_RUNS       "dbt_ins_runs"
 #define STMT_INS_INSTANCES  "dbt_ins_run_instances"
@@ -169,7 +186,7 @@ prepare_statements (void)
       OID_TEXT, OID_INT8 };
   static const Oid ins_tr_types[5] =
     { OID_TEXT, OID_INT4, OID_TEXT, OID_TEXT, OID_INT8 };
-  static const Oid sel_types[1] = { OID_TEXT };
+  static const Oid sel_types[2] = { OID_TEXT, OID_INT8 };
 
   static const char ins_runs_sql[] =
     "INSERT INTO runs (descriptor, aggregate_strategy, final_output,"
@@ -194,32 +211,37 @@ prepare_statements (void)
   static const char ins_agg_sql[] =
     "INSERT INTO aggregator_state (topology, weight, version)"
     " VALUES ($1, $2, $3) RETURNING id";
-  static const Oid ins_fb_types[4] =
-    { OID_TEXT, OID_TEXT, OID_TEXT, OID_TEXT };
+  static const Oid ins_fb_types[5] =
+    { OID_TEXT, OID_TEXT, OID_TEXT, OID_TEXT, OID_INT8 };
   static const char ins_fb_sql[] =
-    "INSERT INTO feedback (prompt, response, rating, source_url)"
-    " VALUES ($1, $2, $3, $4) RETURNING id";
+    "INSERT INTO feedback (prompt, response, rating, source_url,"
+    " tenant_id)"
+    " VALUES ($1, $2, $3, $4, $5) RETURNING id";
   static const Oid ins_model_types[4] = { OID_TEXT, OID_INT4, OID_TEXT, OID_INT8 };
   static const char ins_model_sql[] =
     "INSERT INTO models (name, version, payload, tenant_id)"
     " VALUES ($1, $2, $3, $4) RETURNING id";
   static const char sel_sql[] =
-    "SELECT id FROM training_data WHERE checksum = $1";
+    "SELECT id FROM training_data WHERE checksum = $1"
+    " AND tenant_id IS NOT DISTINCT FROM $2";
   /* Phase 5.2: feedback ingestion is idempotent — the schema is frozen
    * (no new UNIQUE column), so the duplicate test is a lookup on the
    * natural key (prompt, response) before the INSERT. */
   static const char sel_fb_sql[] =
-    "SELECT id FROM feedback WHERE prompt = $1 AND response = $2";
-  static const Oid sel_fb_types[2] = { OID_TEXT, OID_TEXT };
+    "SELECT id FROM feedback WHERE prompt = $1 AND response = $2"
+    " AND tenant_id IS NOT DISTINCT FROM $3";
+  static const Oid sel_fb_types[3] = { OID_TEXT, OID_TEXT, OID_INT8 };
   /* Phase 7.2: curation manifest + full training scan. */
-  static const Oid ins_cur_types[5] =
-    { OID_TEXT, OID_TEXT, OID_INT8, OID_TEXT, OID_TEXT };
+  static const Oid ins_cur_types[6] =
+    { OID_TEXT, OID_TEXT, OID_INT8, OID_TEXT, OID_TEXT, OID_INT8 };
   static const char ins_cur_sql[] =
     "INSERT INTO curated_datasets (params, dataset_hash, rows,"
-    " selection, stats)"
-    " VALUES ($1::jsonb, $2, $3, $4::jsonb, $5::jsonb) RETURNING id";
+    " selection, stats, tenant_id)"
+    " VALUES ($1::jsonb, $2, $3, $4::jsonb, $5::jsonb, $6) RETURNING id";
+  static const Oid scan_tr_types[1] = { OID_INT8 };
   static const char scan_tr_sql[] =
     "SELECT id, source_url, content, checksum FROM training_data"
+    " WHERE tenant_id IS NOT DISTINCT FROM $1"
     " ORDER BY id";
 
   PGresult *res[12];
@@ -233,22 +255,22 @@ prepare_statements (void)
                       ins_tr_types);
   res[3] = PQprepare (pg.conn, STMT_INS_INCIDENTS, ins_inc_sql, 3,
                       ins_inc_types);
-  res[4] = PQprepare (pg.conn, STMT_SEL_CHECKSUM, sel_sql, 1,
+  res[4] = PQprepare (pg.conn, STMT_SEL_CHECKSUM, sel_sql, 2,
                       sel_types);
   res[5] = PQprepare (pg.conn, STMT_INS_INGEST, ins_ing_sql, 3,
                       ins_ing_types);
   res[6] = PQprepare (pg.conn, STMT_INS_AGG, ins_agg_sql, 3,
                       ins_agg_types);
-  res[7] = PQprepare (pg.conn, STMT_INS_FEEDBACK, ins_fb_sql, 4,
+  res[7] = PQprepare (pg.conn, STMT_INS_FEEDBACK, ins_fb_sql, 5,
                       ins_fb_types);
   res[8] = PQprepare (pg.conn, STMT_INS_MODEL, ins_model_sql, 4,
                       ins_model_types);
-  res[9] = PQprepare (pg.conn, STMT_SEL_FEEDBACK, sel_fb_sql, 2,
+  res[9] = PQprepare (pg.conn, STMT_SEL_FEEDBACK, sel_fb_sql, 3,
                       sel_fb_types);
-  res[10] = PQprepare (pg.conn, STMT_INS_CURATED, ins_cur_sql, 5,
+  res[10] = PQprepare (pg.conn, STMT_INS_CURATED, ins_cur_sql, 6,
                        ins_cur_types);
-  res[11] = PQprepare (pg.conn, STMT_SCAN_TRAINING, scan_tr_sql, 0,
-                       NULL);
+  res[11] = PQprepare (pg.conn, STMT_SCAN_TRAINING, scan_tr_sql, 1,
+                       scan_tr_types);
 
   for (int i = 0; i < 12; i++)
     {
@@ -439,7 +461,8 @@ quota_allows (const char *table_name)
   snprintf (sql, sizeof sql,
             "SELECT q.max_models, q.max_runs, q.max_training_mb,"
             " (SELECT COUNT(*) FROM %s WHERE tenant_id = %ld) AS cnt,"
-            " (SELECT COALESCE(SUM(LENGTH(content) / 1048576), 0)"
+            " (SELECT COALESCE(SUM(LENGTH(content))::numeric / 1048576,"
+            " 0)"
             "  FROM training_data WHERE tenant_id = %ld) AS mb"
             " FROM tenant_quotas q"
             " JOIN tenants t ON t.id = q.tenant_id"
@@ -488,15 +511,17 @@ dbt_check_quota (const char *table_name)
 static enum dbt_storage_status
 lookup_feedback (const char *prompt, const char *response, long long *id)
 {
-  const char *values[2] = { prompt, response };
-  const int lengths[2] = { 0, 0 };
+  char tenant_buf[32];
+  const char *values[3] = { prompt, response,
+                             tenant_param (tenant_buf, sizeof tenant_buf) };
+  const int lengths[3] = { 0, 0, 0 };
   PGresult *res;
   enum dbt_storage_status out;
 
   if (!ensure_connected ())
     return DBT_ST_TRANSPORT;
 
-  res = PQexecPrepared (pg.conn, STMT_SEL_FEEDBACK, 2, values, lengths,
+  res = PQexecPrepared (pg.conn, STMT_SEL_FEEDBACK, 3, values, lengths,
                         NULL, 0);
   if (res != NULL && PQresultStatus (res) == PGRES_TUPLES_OK)
     {
@@ -522,15 +547,17 @@ lookup_feedback (const char *prompt, const char *response, long long *id)
 static enum dbt_storage_status
 lookup_checksum (const char *checksum, long long *id)
 {
-  const char *values[1] = { checksum };
-  const int lengths[1] = { 0 };
+  char tenant_buf[32];
+  const char *values[2] = { checksum,
+                            tenant_param (tenant_buf, sizeof tenant_buf) };
+  const int lengths[2] = { 0, 0 };
   PGresult *res;
   enum dbt_storage_status out;
 
   if (!ensure_connected ())
     return DBT_ST_TRANSPORT;
 
-  res = PQexecPrepared (pg.conn, STMT_SEL_CHECKSUM, 1, values, lengths,
+  res = PQexecPrepared (pg.conn, STMT_SEL_CHECKSUM, 2, values, lengths,
                         NULL, 0);
   if (res != NULL && PQresultStatus (res) == PGRES_TUPLES_OK)
     {
@@ -796,18 +823,24 @@ static const struct sel_col sel_curated[] =
     { "stats", SEL_TEXT }, { "created_at", SEL_TEXT }, { NULL, 0 }
   };
 
-/* Append S to OUT as a JSON string (with quotes, escaped). */
+/* Append S to OUT as a JSON string (with quotes, escaped).
+ * Sets *TRUNC when the string did not fit whole into the buffer. */
 static size_t
-append_json_string (char *out, size_t cap, size_t len, const char *s)
+append_json_string (char *out, size_t cap, size_t len, const char *s,
+                    bool *trunc)
 {
   size_t room = cap > len ? cap - len : 0;
 
   if (room < 2)
-    return len;
+    {
+      *trunc = true;
+      return len;
+    }
+  const unsigned char *p;
+
   out[len++] = '"';
   room--;
-  for (const unsigned char *p = (const unsigned char *) s;
-       *p != '\0' && room > 6; p++)
+  for (p = (const unsigned char *) s; *p != '\0' && room > 6; p++)
     {
       char tmp[8];
       int n;
@@ -833,8 +866,13 @@ append_json_string (char *out, size_t cap, size_t len, const char *s)
       len += (size_t) n;
       room -= (size_t) n;
     }
+  if (room <= 6 && *p != '\0')
+    *trunc = true;   /* the loop stopped with characters left */
   if (room < 1)
-    return len;
+    {
+      *trunc = true;
+      return len;
+    }
   out[len++] = '"';
   return len;
 }
@@ -851,7 +889,8 @@ pg_select (enum dbt_table table, const char *where_col,
   const struct sel_col *cols;
   char sql[512];
   char limit_buf[24];
-  const char *params[2];
+  char tenant_buf[32];
+  const char *params[3];
   int nparams = 0;
   PGresult *res;
   enum dbt_storage_status st = DBT_ST_OK;
@@ -891,9 +930,23 @@ pg_select (enum dbt_table table, const char *where_col,
         return DBT_ST_INVALID;
     }
 
+  /* Phase 9.2 defense in depth: the connection runs as the operator
+   * role (BYPASSRLS), so RLS does not filter the translator's own
+   * reads.  Every tenant-scoped table therefore gets an explicit
+   * "tenant_id IS NOT DISTINCT FROM $k" predicate (system tenant:
+   * SQL NULL parameter, i.e. tenant_id IS NULL).  Tables without a
+   * tenant_id column (incidents, ingest_jobs, aggregator_state) are
+   * node-global and stay unpredicated. */
+  bool scoped = (table == DBT_TABLE_RUNS || table == DBT_TABLE_RUN_INSTANCES
+                 || table == DBT_TABLE_TRAINING_DATA
+                 || table == DBT_TABLE_FEEDBACK || table == DBT_TABLE_MODELS
+                 || table == DBT_TABLE_CURATED);
+
   /* Build the SELECT list from the whitelist. */
   {
     size_t off = 0;
+    int p = 0;
+    bool have_where = false;
 
     off += (size_t) snprintf (sql + off, sizeof sql - off, "SELECT ");
     for (int i = 0; cols[i].name != NULL && off < sizeof sql - 32; i++)
@@ -904,25 +957,25 @@ pg_select (enum dbt_table table, const char *where_col,
     off += (size_t) snprintf (sql + off, sizeof sql - off,
                               " FROM %s", tbl_name[table]);
     if (where_col != NULL)
+      {
+        off += (size_t) snprintf (sql + off, sizeof sql - off,
+                                  " WHERE %s = $%d", where_col, ++p);
+        have_where = true;
+      }
+    if (scoped)
       off += (size_t) snprintf (sql + off, sizeof sql - off,
-                                " WHERE %s = $1", where_col);
+                                "%s tenant_id IS NOT DISTINCT FROM $%d",
+                                have_where ? " AND" : " WHERE", ++p);
     snprintf (sql + off, sizeof sql - off, " ORDER BY id %sLIMIT $%d",
-              order_desc ? "DESC " : "",
-              where_col != NULL ? 2 : 1);
+              order_desc ? "DESC " : "", ++p);
   }
 
   snprintf (limit_buf, sizeof limit_buf, "%ld", limit);
   if (where_col != NULL)
-    {
-      params[0] = where_val;
-      params[1] = limit_buf;
-      nparams = 2;
-    }
-  else
-    {
-      params[0] = limit_buf;
-      nparams = 1;
-    }
+    params[nparams++] = where_val;
+  if (scoped)
+    params[nparams++] = tenant_param (tenant_buf, sizeof tenant_buf);
+  params[nparams++] = limit_buf;
   (void) where_is_num;   /* the column type is implied by the whitelist */
 
   if (!ensure_connected ())
@@ -945,50 +998,82 @@ pg_select (enum dbt_table table, const char *where_col,
       return DBT_ST_EMPTY;
     }
 
-  for (long r = 0; r < n && len < cap; r++)
-    {
-      int ncols = PQnfields (res);
+  /* Render the rows as a JSON array body.  When the result does not
+   * fit whole into the caller's buffer, the answer is NOT a silently
+   * truncated (possibly empty) body: it is the bounded status
+   * DBT_ST_TOOLONG, surfaced as {"invalid": "toolong"}. */
+  {
+    bool trunc = false;
+    long r;
 
-      if (r > 0 && len < cap)
-        out[len++] = ',';
-      if (len < cap)
-        out[len++] = '{';
-      for (int c = 0; c < ncols && len < cap - 2; c++)
-        {
-          const char *v = PQgetvalue (res, r, c);
-          bool isnull = PQgetisnull (res, r, c);
+    for (r = 0; r < n && len < cap && !trunc; r++)
+      {
+        int ncols = PQnfields (res);
 
-          if (c > 0)
-            out[len++] = ',';
-          len = append_json_string (out, cap, len, cols[c].name);
-          if (len >= cap)
-            break;
-          out[len++] = ':';
-          if (isnull)
-            {
-              if (len + 4 < cap)
-                {
-                  memcpy (out + len, "null", 4);
-                  len += 4;
-                }
-            }
-          else if (cols[c].kind == SEL_TEXT)
-            len = append_json_string (out, cap, len, v);
-          else
-            {
-              /* NUM and JSONB render raw */
-              size_t vl = strlen (v);
+        if (r > 0 && len < cap)
+          out[len++] = ',';
+        if (len < cap)
+          out[len++] = '{';
+        for (int c = 0; c < ncols && !trunc; c++)
+          {
+            const char *v = PQgetvalue (res, r, c);
+            bool isnull = PQgetisnull (res, r, c);
 
-              if (len + vl < cap)
-                {
-                  memcpy (out + len, v, vl);
-                  len += vl;
-                }
-            }
-        }
-      if (len < cap)
-        out[len++] = '}';
-    }
+            if (len >= cap - 2)
+              {
+                trunc = true;
+                break;
+              }
+            if (c > 0)
+              out[len++] = ',';
+            len = append_json_string (out, cap, len, cols[c].name,
+                                       &trunc);
+            if (trunc || len + 1 >= cap)
+              {
+                trunc = true;
+                break;
+              }
+            out[len++] = ':';
+            if (isnull)
+              {
+                if (len + 4 < cap)
+                  {
+                    memcpy (out + len, "null", 4);
+                    len += 4;
+                  }
+                else
+                  trunc = true;
+              }
+            else if (cols[c].kind == SEL_TEXT)
+              len = append_json_string (out, cap, len, v, &trunc);
+            else
+              {
+                /* NUM and JSONB render raw */
+                size_t vl = strlen (v);
+
+                if (len + vl < cap)
+                  {
+                    memcpy (out + len, v, vl);
+                    len += vl;
+                  }
+                else
+                  trunc = true;
+              }
+          }
+        if (!trunc)
+          {
+            if (len + 1 < cap)   /* room for '}' AND the final NUL */
+              out[len++] = '}';
+            else
+              trunc = true;
+          }
+      }
+    if (trunc || r < n)
+      {
+        PQclear (res);
+        return DBT_ST_TOOLONG;
+      }
+  }
   if (len < cap)
     out[len] = '\0';
   else
@@ -1032,8 +1117,9 @@ pg_insert_aggregator (const struct dbt_row_aggregator *row,
 enum dbt_storage_status
 pg_insert_feedback (const struct dbt_row_feedback *row, long long *id)
 {
-  const char *values[4];
-  const int lengths[4] = { 0, 0, 0, 0 };
+  char tenant_buf[32];
+  const char *values[5];
+  const int lengths[5] = { 0, 0, 0, 0, 0 };
   long long existing = 0;
   enum dbt_storage_status lk;
 
@@ -1052,7 +1138,8 @@ pg_insert_feedback (const struct dbt_row_feedback *row, long long *id)
   values[1] = row->response;
   values[2] = row->rating;
   values[3] = row->source_url;   /* NULL renders as SQL NULL */
-  return exec_prepared_id (STMT_INS_FEEDBACK, values, lengths, 4, id);
+  values[4] = tenant_param (tenant_buf, sizeof tenant_buf);
+  return exec_prepared_id (STMT_INS_FEEDBACK, values, lengths, 5, id);
 }
 
 enum dbt_storage_status
@@ -1102,8 +1189,9 @@ enum dbt_storage_status
 pg_insert_curated (const struct dbt_row_curated *row, long long *id)
 {
   char rows_buf[32];
-  const char *values[5];
-  const int lengths[5] = { 0, 0, 0, 0, 0 };
+  char tenant_buf[32];
+  const char *values[6];
+  const int lengths[6] = { 0, 0, 0, 0, 0, 0 };
 
   values[0] = row->params;
   values[1] = row->dataset_hash;
@@ -1111,19 +1199,23 @@ pg_insert_curated (const struct dbt_row_curated *row, long long *id)
   values[2] = rows_buf;
   values[3] = row->selection;
   values[4] = row->stats;
+  values[5] = tenant_param (tenant_buf, sizeof tenant_buf);
 
-  return exec_prepared_id (STMT_INS_CURATED, values, lengths, 5, id);
+  return exec_prepared_id (STMT_INS_CURATED, values, lengths, 6, id);
 }
 
 enum dbt_storage_status
 pg_scan_training (dbt_scan_cb cb, void *ctx)
 {
   PGresult *res;
+  char tenant_buf[32];
+  const char *values[1] =
+    { tenant_param (tenant_buf, sizeof tenant_buf) };
   int n;
 
   if (!pg.conn)
     return DBT_ST_TRANSPORT;
-  res = PQexecPrepared (pg.conn, STMT_SCAN_TRAINING, 0, NULL, NULL,
+  res = PQexecPrepared (pg.conn, STMT_SCAN_TRAINING, 1, values, NULL,
                         NULL, 0);
   if (!res || PQresultStatus (res) != PGRES_TUPLES_OK)
     {

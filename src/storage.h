@@ -31,6 +31,7 @@ enum dbt_storage_status
     DBT_ST_INVALID,    /* the base refused the row (expected constraint) */
     DBT_ST_EMPTY,      /* query without result (phase 2) */
     DBT_ST_TRANSPORT,  /* server unreachable or connection lost */
+    DBT_ST_TOOLONG,    /* select result exceeds the response bound */
   };
 
 struct dbt_counters

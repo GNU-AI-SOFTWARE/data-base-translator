@@ -124,15 +124,30 @@ ops_shutdown (void)
  * Scan all rows (id order), apply quality filters, semantic dedup and
  * source balancing, then persist the manifest in curated_datasets. */
 
+/* One scanned row.  The arena may be realloc'd (moved) while the
+ * scan runs, so we keep OFFSETS into the arena here, never raw
+ * pointers; the pointers are materialized only after the scan, when
+ * the arena is stable (see ops_do_curate). */
+struct scan_entry
+  {
+    long long id;
+    size_t    source_url_off;
+    size_t    content_off;
+    size_t    checksum_off;
+  };
+
 struct scan_ctx
   {
-    struct dbt_scan_row *rows;
+    struct scan_entry *rows;
     size_t n, cap;
     char *arena;                /* owns the string copies */
     size_t arena_used, arena_cap;
   };
 
-static char *
+/* Copy S into the arena and return its OFFSET in the arena
+ * (SIZE_MAX on allocation failure).  The offset stays valid across
+ * later reallocs of the arena, unlike a pointer into it. */
+static size_t
 arena_copy (struct scan_ctx *c, const char *s)
 {
   size_t n = strlen (s) + 1;
@@ -144,15 +159,15 @@ arena_copy (struct scan_ctx *c, const char *s)
         ncap *= 2;
       char *na = realloc (c->arena, ncap);
       if (!na)
-        return NULL;
+        return (size_t) -1;
       c->arena = na;
       c->arena_cap = ncap;
     }
-  char *p = c->arena + c->arena_used;
+  size_t off = c->arena_used;
 
-  memcpy (p, s, n);
+  memcpy (c->arena + off, s, n);
   c->arena_used += n;
-  return p;
+  return off;
 }
 
 static void
@@ -163,20 +178,21 @@ scan_cb (const struct dbt_scan_row *row, void *ctx)
   if (c->n == c->cap)
     {
       size_t ncap = c->cap ? c->cap * 2 : 256;
-      struct dbt_scan_row *nr = realloc (c->rows, ncap * sizeof *nr);
+      struct scan_entry *nr = realloc (c->rows, ncap * sizeof *nr);
 
       if (!nr)
         return;
       c->rows = nr;
       c->cap = ncap;
     }
-  struct dbt_scan_row *r = &c->rows[c->n];
+  struct scan_entry *r = &c->rows[c->n];
 
   r->id = row->id;
-  r->source_url = arena_copy (c, row->source_url);
-  r->content = arena_copy (c, row->content);
-  r->checksum = arena_copy (c, row->checksum);
-  if (r->source_url && r->content && r->checksum)
+  r->source_url_off = arena_copy (c, row->source_url);
+  r->content_off = arena_copy (c, row->content);
+  r->checksum_off = arena_copy (c, row->checksum);
+  if (r->source_url_off != (size_t) -1 && r->content_off != (size_t) -1
+      && r->checksum_off != (size_t) -1)
     c->n++;
 }
 
@@ -206,7 +222,30 @@ ops_do_curate (const struct dbt_request *req)
       errno = EIO;
       return -1;
     }
-  dbt_curate (ctx.rows, ctx.n, &p, &res);
+
+  /* The scan is over: the arena will not move anymore, so the stored
+   * offsets can now be resolved into the pointers dbt_curate reads. */
+  struct dbt_scan_row *rows = NULL;
+
+  if (ctx.n > 0)
+    {
+      rows = malloc (ctx.n * sizeof *rows);
+      if (!rows)
+        {
+          free (ctx.rows);
+          free (ctx.arena);
+          errno = ENOMEM;
+          return -1;
+        }
+      for (size_t i = 0; i < ctx.n; i++)
+        {
+          rows[i].id = ctx.rows[i].id;
+          rows[i].source_url = ctx.arena + ctx.rows[i].source_url_off;
+          rows[i].content = ctx.arena + ctx.rows[i].content_off;
+          rows[i].checksum = ctx.arena + ctx.rows[i].checksum_off;
+        }
+    }
+  dbt_curate (rows, ctx.n, &p, &res);
 
   snprintf (params_json, sizeof params_json,
             "{\"min_len\": %ld, \"max_len\": %ld,"
@@ -248,6 +287,7 @@ ops_do_curate (const struct dbt_request *req)
                                      res.dropped_balance));
   free (res.ids);
   free (res.checksums);
+  free (rows);
   free (ctx.rows);
   free (ctx.arena);
   free (selection_json);
@@ -312,6 +352,16 @@ ops_process_line (const char *line, size_t len)
           set_response (dbt_response_select (
                           ops_slot, sizeof ops_slot,
                           st == DBT_ST_EMPTY ? "" : ops_rows, count));
+        else if (st == DBT_ST_TOOLONG)
+          {
+            /* The result set exceeds the response bound: a bounded
+             * error, never a silently truncated (possibly empty)
+             * body. */
+            dbt_storage_note_invalid ();
+            set_response (dbt_response_invalid (ops_slot, sizeof ops_slot,
+                                               DBT_INVALID_TOOLONG,
+                                               NULL));
+          }
         else if (st == DBT_ST_INVALID)
           {
             dbt_storage_note_invalid ();
