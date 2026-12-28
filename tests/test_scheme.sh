@@ -53,6 +53,12 @@ check '(status))'                       '{"invalid":'
 check '(status) extra'                  '{"invalid":'
 check '("x")'                           '{"invalid":'
 
+# --- Common Lisp reader forms ------------------------------------------
+check '#| bloc #| imbrique |# |# (status)'       '^{"connected":'
+check '`(status)'                                '^{"connected":'
+check '(spec :name "r7rs")'                       '"srfi_count": 75'
+check "(quote (spec))"                           '{"invalid": "quote"}'
+
 if [ "$FAIL" = 0 ]; then
     say "test_scheme: OK"
     exit 0

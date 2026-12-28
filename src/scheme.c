@@ -29,18 +29,45 @@ struct ssc
 static void
 s_skip_ws (struct ssc *sc)
 {
-  while (sc->pos < sc->len)
+  for (;;)
     {
-      char c = sc->s[sc->pos];
-      if (c == ';')
+      while (sc->pos < sc->len)
         {
-          while (sc->pos < sc->len && sc->s[sc->pos] != '\n')
+          char c = sc->s[sc->pos];
+          if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
             sc->pos++;
+          else if (c == ';')                    /* commentaire de ligne */
+            {
+              while (sc->pos < sc->len && sc->s[sc->pos] != '\n')
+                sc->pos++;
+            }
+          else if (c == '#' && sc->pos + 1 < sc->len
+                   && sc->s[sc->pos + 1] == '|')
+            break;                              /* bloc #| ... |# */
+          else
+            return;
         }
-      else if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
-        sc->pos++;
-      else
-        break;
+      /* commentaire bloc #| ... |#, imbriquable (Common Lisp) */
+      if (sc->pos + 1 < sc->len && sc->s[sc->pos] == '#'
+          && sc->s[sc->pos + 1] == '|')
+        {
+          int depth = 1;
+
+          sc->pos += 2;
+          while (sc->pos < sc->len && depth > 0)
+            {
+              if (sc->s[sc->pos] == '#' && sc->pos + 1 < sc->len
+                  && sc->s[sc->pos + 1] == '|')
+                { depth++; sc->pos += 2; }
+              else if (sc->s[sc->pos] == '|' && sc->pos + 1 < sc->len
+                       && sc->s[sc->pos + 1] == '#')
+                { depth--; sc->pos += 2; }
+              else
+                sc->pos++;
+            }
+          continue;
+        }
+      return;
     }
 }
 
@@ -129,7 +156,7 @@ s_symbol (struct ssc *sc)
 }
 
 enum sval_kind { SVAL_NONE, SVAL_STR, SVAL_SYM, SVAL_NUM, SVAL_BOOL,
-                 SVAL_KEYWORD, SVAL_END };
+                 SVAL_LIST, SVAL_KEYWORD, SVAL_END };
 
 struct sval
   {
@@ -150,28 +177,52 @@ s_value (struct ssc *sc)
   c = s_peek (sc);
   if (c == '\0')
     return v;
-  if (c == '\'')                              /* Lisp quote: 'x = (quote x) */
+  /* reader macros qui rendent la valeur suivante : ' ` , ,@ #' */
+  if (c == '\'' || c == '`' || c == ','
+      || (c == '#' && sc->pos + 1 < sc->len && sc->s[sc->pos + 1] == '\''))
     {
-      sc->pos++;
+      sc->pos += (c == '#') ? 2 : 1;
+      if (c == ',' && s_peek (sc) == '@')
+        sc->pos++;
       return s_value (sc);
-    }
-  if (c == ')')
-    {
-      sc->pos++;
-      v.kind = SVAL_END;
-      return v;
-    }
-  if (c == '"')
-    {
-      const char *s = s_string (sc);
-      if (s == NULL)
-        return v;
-      v.kind = SVAL_STR; v.str = s;
-      return v;
     }
   if (c == '#' && sc->pos + 1 < sc->len)
     {
       char n = sc->s[sc->pos + 1];
+      if (n == '(')                              /* #(...) : vecteur -> liste */
+        {
+          sc->pos++;
+          v.kind = SVAL_LIST;
+          return v;
+        }
+      if (n == 'x' || n == 'X' || n == 'b' || n == 'B' || n == 'o' || n == 'O')
+        {
+          /* #x1F #b101 #o17 : entier en base 2/8/16 (Common Lisp) */
+          int base = (n == 'x' || n == 'X') ? 16 : (n == 'b' || n == 'B') ? 2 : 8;
+          size_t st0;
+          const char *tok;
+          char *e;
+          long long n2;
+
+          sc->pos += 2;
+          st0 = sc->pos;
+          while (sc->pos < sc->len && !isspace ((unsigned char) sc->s[sc->pos])
+                 && sc->s[sc->pos] != '(' && sc->s[sc->pos] != ')'
+                 && sc->s[sc->pos] != '"' && sc->s[sc->pos] != ';')
+            sc->pos++;
+          if (sc->pos == st0)
+            return v;
+          tok = s_arena (sc, sc->s + st0, sc->pos - st0);
+          if (tok == NULL)
+            return v;
+          n2 = strtoll (tok, &e, base);
+          if (e != tok && *e == '\0')
+            {
+              v.kind = SVAL_NUM; v.num = (double) n2;
+              return v;
+            }
+          return v;
+        }
       if (n == 't' || n == 'f')
         {
           sc->pos += 2;
@@ -192,17 +243,89 @@ s_value (struct ssc *sc)
         }
       return v;
     }
+  if (c == ')')
+    {
+      sc->pos++;
+      v.kind = SVAL_END;
+      return v;
+    }
+  if (c == '"')
+    {
+      const char *st = s_string (sc);
+      if (st == NULL)
+        return v;
+      v.kind = SVAL_STR; v.str = st;
+      return v;
+    }
+  if (c == '|')
+    {
+      /* symbole avec espaces |symbole| (Common Lisp) */
+      const char *sym;
+      size_t st0;
+
+      sc->pos++;
+      st0 = sc->pos;
+      while (sc->pos < sc->len && sc->s[sc->pos] != '|')
+        sc->pos++;
+      if (sc->pos >= sc->len)
+        return v;
+      sym = s_arena (sc, sc->s + st0, sc->pos - st0);
+      sc->pos++;
+      if (sym == NULL)
+        return v;
+      v.kind = SVAL_SYM; v.str = sym;
+      return v;
+    }
+  if (c == ':')
+    {
+      /* mot-cle Common Lisp :name */
+      sc->pos++;
+      {
+        const char *k = s_symbol (sc);
+        if (k == NULL)
+          return v;
+        v.kind = SVAL_KEYWORD; v.str = k;
+        return v;
+      }
+    }
+  if (c == '(')
+    {
+      /* (quote v) en valeur : evalue a v */
+      size_t save = sc->pos;
+      const char *q;
+
+      sc->pos++;
+      s_skip_ws (sc);
+      q = s_symbol (sc);
+      if (q != NULL && strcmp (q, "quote") == 0)
+        {
+          struct sval inner = s_value (sc);
+
+          s_skip_ws (sc);
+          if (s_next (sc) != ')')
+            {
+              v.kind = SVAL_NONE;
+              return v;
+            }
+          return inner;
+        }
+      sc->pos = save;
+      v.kind = SVAL_LIST;
+      return v;
+    }
+  /* nombre ou symbole */
   {
     size_t start = sc->pos;
     const char *tok;
-    char *end;
+    char *endp;
     double d;
 
     while (sc->pos < sc->len)
       {
         char ch = sc->s[sc->pos];
         if (isspace ((unsigned char) ch) || ch == '(' || ch == ')'
-            || ch == '"' || ch == ';')
+            || ch == '"' || ch == ';' || ch == '\'' || ch == '`' || ch == ','
+            || ch == '|')
           break;
         sc->pos++;
       }
@@ -211,13 +334,26 @@ s_value (struct ssc *sc)
     tok = s_arena (sc, sc->s + start, sc->pos - start);
     if (tok == NULL)
       return v;
-    d = strtod (tok, &end);
-    if (end != tok && *end == '\0')
+    d = strtod (tok, &endp);
+    if (endp != tok && *endp == '\0')
       {
         v.kind = SVAL_NUM; v.num = d;
         return v;
       }
-    /* Lisp booleans: t = true, nil = false. */
+    {
+      const char *slash = strchr (tok, '/');
+      if (slash != NULL && slash != tok)
+        {
+          char *e1, *e2;
+          double a = strtod (tok, &e1);
+          double b = strtod (slash + 1, &e2);
+          if (e1 == slash && *e2 == '\0' && b != 0)
+            {
+              v.kind = SVAL_NUM; v.num = a / b;   /* rationnel a/b */
+              return v;
+            }
+        }
+    }
     if (strcmp (tok, "t") == 0)
       {
         v.kind = SVAL_BOOL; v.boolean = 1;
@@ -292,7 +428,7 @@ dbt_parse_scheme (const char *line, size_t len,
   sc.used = 0;
 
   s_skip_ws (&sc);
-  if (s_peek (&sc) == '\'')                     /* leading quote: '(status) */
+  if (s_peek (&sc) == '\'' || s_peek (&sc) == '`')   /* '(c) ou `(c) */
     {
       sc.pos++;
       s_skip_ws (&sc);
