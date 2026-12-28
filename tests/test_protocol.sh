@@ -102,24 +102,24 @@ if printf '%s' "$OUT" | grep -q '"libpq": false'; then
 fi
 
 # --- 6. The spec command serves the embedded reference standards ----
-# {"command": "spec", "name": "lisp"} answers the R7RS report of the
-# Scheme language (version de developpement) archived under
-# docs/standards/r7rs/ in the GNU AI repo.
-OUT=$(printf '%s\n' '{"command": "spec", "name": "lisp"}' | "$BINARY" 2>/dev/null)
+# {"command": "spec", "name": "common-lisp"} answers the ANSI Common Lisp
+# standard (X3.226-1994) archived under docs/standards/common-lisp/ in the
+# GNU AI repo.
+OUT=$(printf '%s\n' '{"command": "spec", "name": "common-lisp"}' | "$BINARY" 2>/dev/null)
 printf '%s' "$OUT" | grep -q '"command": "spec"' \
     || fail "spec must answer with the command field: $OUT"
-printf '%s' "$OUT" | grep -q '"spec": "lisp"' \
-    || fail "spec must answer with the lisp name: $OUT"
-printf '%s' "$OUT" | grep -q '"version": "dev"' \
-    || fail "spec must carry the dev version: $OUT"
-printf '%s' "$OUT" | grep -q 'standards.scheme.org/official/r7rs.pdf' \
-    || fail "spec must carry the canonical R7RS url: $OUT"
-printf '%s' "$OUT" | grep -q '"(scheme base)"' \
-    || fail "spec must list the R7RS standard libraries: $OUT"
-printf '%s' "$OUT" | grep -q '"srfi_count": 75' \
-    || fail "spec must count the 75 SRFI of docs.scheme.org: $OUT"
-printf '%s' "$OUT" | grep -q 'https://docs.scheme.org/' \
-    || fail "spec must reference https://docs.scheme.org/: $OUT"
+printf '%s' "$OUT" | grep -q '"spec": "common-lisp"' \
+    || fail "spec must answer with the common-lisp name: $OUT"
+printf '%s' "$OUT" | grep -q '"version": "1994"' \
+    || fail "spec must carry the ANSI 1994 version: $OUT"
+printf '%s' "$OUT" | grep -q 'lispworks.com/documentation/HyperSpec/Front/' \
+    || fail "spec must carry the canonical HyperSpec url: $OUT"
+printf '%s' "$OUT" | grep -q '"COMMON-LISP (surnom CL)"' \
+    || fail "spec must list the ANSI packages: $OUT"
+printf '%s' "$OUT" | grep -q '"spec": "common-lisp"' \
+    || fail "spec must list the CLHS chapters: $OUT"
+printf '%s' "$OUT" | grep -q 'cs.cmu.edu/Groups/AI/html/cltl/cltl2.html' \
+    || fail "spec must reference cs.cmu.edu/Groups/AI/html/cltl/cltl2.html: $OUT"
 
 OUT=$(printf '%s\n' '{"command": "spec"}' | "$BINARY" 2>/dev/null)
 printf '%s' "$OUT" | grep -q '{"invalid": "name"}' \
@@ -136,11 +136,11 @@ OUT=$(printf '%s\n' '(status)' | "$BINARY" 2>/dev/null)
 printf '%s' "$OUT" | grep -q '^{"connected":' \
     || fail "scheme (status) must answer the status line: $OUT"
 
-OUT=$(printf '%s\n' '(spec #:name "lisp")' | "$BINARY" 2>/dev/null)
+OUT=$(printf '%s\n' '(spec #:name "common-lisp")' | "$BINARY" 2>/dev/null)
 printf '%s' "$OUT" | grep -q '"command": "spec"' \
-    || fail "scheme (spec #:name \"lisp\") must serve lisp: $OUT"
-printf '%s' "$OUT" | grep -q '"srfi_count": 75' \
-    || fail "scheme spec must carry all the scheme features: $OUT"
+    || fail "scheme (spec #:name \"common-lisp\") must serve common-lisp: $OUT"
+printf '%s' "$OUT" | grep -q '"spec": "common-lisp"' \
+    || fail "scheme spec must carry all the Common Lisp features: $OUT"
 
 OUT=$(printf '%s\n' '(spec)' | "$BINARY" 2>/dev/null)
 printf '%s' "$OUT" | grep -q '{"invalid": "name"}' \

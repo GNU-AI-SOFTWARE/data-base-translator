@@ -1954,11 +1954,10 @@ dbt_response_curate (char *buf, size_t cap, long long dataset_id,
 size_t
 dbt_response_spec (char *buf, size_t cap, const char *name)
 {
-  /* Same embedded reference as /orchestrate's spec command: the R7RS
-   * report of the Scheme language (version de developpement) with ALL
-   * the features documented by https://docs.scheme.org/ (75 SRFI,
-   * books) — generated table in src/spec_data.c, from
-   * docs/standards/r7rs/ in the GNU AI repo. */
+  /* Same embedded reference as /orchestrate's spec command: the ANSI
+ * Common Lisp standard (X3.226-1994) with ALL the features documented
+ * by the HyperSpec (CLHS chapters, packages, CLOS) — generated table
+ * in src/spec_data.c, from docs/standards/common-lisp/ in the GNU AI repo. */
   size_t n = 0;
   const char *r = dbt_spec_response (name, &n);
 

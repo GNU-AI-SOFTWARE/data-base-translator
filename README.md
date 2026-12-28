@@ -68,19 +68,19 @@ the node stays readable, each write retries the connection.
 # cat /db
 {"duplicate": 1}
 
-# echo '{"command": "spec", "name": "lisp"}' | tee /db
+# echo '{"command": "spec", "name": "common-lisp"}' | tee /db
 # cat /db
-{"command": "spec", "spec": "r7rs", "version": "dev", "url": "https://standards.scheme.org/official/r7rs.pdf", ...}
+{"command": "spec", "spec": "common-lisp", "version": "1994", "url": "https://www.lispworks.com/documentation/HyperSpec/Front/", ...}
 ```
 
-`{"command": "spec", "name": "lisp"}` serves an embedded reference
-standard (dev version) archived under
-`docs/standards/<name>/` in the GNU AI repo — for `r7rs`, the R7RS
-report of the Scheme language with **all** its features as documented by
-<https://docs.scheme.org/>: canonical URL
-<https://standards.scheme.org/official/r7rs.pdf>, sha256, the 16 R7RS
-standard libraries, the 75 SRFI (srfi-0…srfi-175 with their `(srfi N)`
-library names) and the 5 books of docs.scheme.org.  Unknown name →
+`{"command": "spec", "name": "common-lisp"}` serves an embedded reference
+standard archived under `docs/standards/common-lisp/` in the GNU AI repo —
+the ANSI Common Lisp standard (X3.226-1994) with **all** its features as
+documented by the HyperSpec: canonical URL
+<https://www.lispworks.com/documentation/HyperSpec/Front/>, the 3 predefined
+packages (COMMON-LISP/CL, CL-USER, KEYWORD), the 26 CLHS chapters, the language
+features (CLOS, conditions, LOOP, multiple values) and the reference books
+(CLtL2, Practical Common Lisp, On Lisp, Let Over Lambda).  Unknown name →
 `{"invalid": "spec"}`; missing `"name"` → `{"invalid": "name"}`.
 
 `read` serves the response to the last completed instruction with one

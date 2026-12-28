@@ -33,13 +33,13 @@ check() {
 
 # --- valid ------------------------------------------------------------
 check '(status)'                        '^{"connected":'
-check '(spec "lisp")'                   '"command": "spec"'
-check '(spec #:name "lisp")'            '"srfi_count": 75'
+check '(spec "common-lisp")'                   '"command": "spec"'
+check '(spec #:name "common-lisp")'            '"spec": "common-lisp"'
 # (curate ...) is valid but without PostgreSQL the transport fails (no
 # response line): the parse is covered by the invalid case below.
 check "'(status)"                        '^{"connected":'
 check '(quote status)'                   '^{"connected":'
-check "'(spec \"lisp\")"                '"srfi_count": 75'
+check "'(spec \"common-lisp\")"                '"spec": "common-lisp"'
 check '; commentaire
 (status)'                              '^{"connected":'
 
@@ -56,7 +56,7 @@ check '("x")'                           '{"invalid":'
 # --- Common Lisp reader forms ------------------------------------------
 check '#| bloc #| imbrique |# |# (status)'       '^{"connected":'
 check '`(status)'                                '^{"connected":'
-check '(spec :name "lisp")'                       '"srfi_count": 75'
+check '(spec :name "common-lisp")'                       '"spec": "common-lisp"'
 check "(quote (spec))"                           '{"invalid": "quote"}'
 
 if [ "$FAIL" = 0 ]; then

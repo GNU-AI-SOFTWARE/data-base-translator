@@ -3,9 +3,10 @@
 
 /* spec_data.h — embedded table of responses for the
  * {"command": "spec", "name": ...} command (reference standards, dev
- * version).  Content generated from docs/standards/r7rs/ of the
- * GNU AI repository (sources: https://docs.scheme.org/ and the
- * official R7RS report https://standards.scheme.org/official/r7rs.pdf). */
+ * version).  Content generated from docs/standards/common-lisp/ of the
+ * GNU AI repo (sources: the ANSI Common Lisp HyperSpec
+ * https://www.lispworks.com/documentation/HyperSpec/Front/ and CLtL2
+ * https://www.cs.cmu.edu/Groups/AI/html/cltl/cltl2.html). */
 
 #ifndef DBT_SPEC_DATA_H
 #define DBT_SPEC_DATA_H
