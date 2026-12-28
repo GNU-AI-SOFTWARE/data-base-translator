@@ -68,12 +68,12 @@ the node stays readable, each write retries the connection.
 # cat /db
 {"duplicate": 1}
 
-# echo '{"command": "spec", "name": "r7rs"}' | tee /db
+# echo '{"command": "spec", "name": "lisp"}' | tee /db
 # cat /db
 {"command": "spec", "spec": "r7rs", "version": "dev", "url": "https://standards.scheme.org/official/r7rs.pdf", ...}
 ```
 
-`{"command": "spec", "name": "r7rs"}` serves an embedded reference
+`{"command": "spec", "name": "lisp"}` serves an embedded reference
 standard (version de developpement) archived under
 `docs/standards/<name>/` in the GNU AI repo — for `r7rs`, the R7RS
 report of the Scheme language with **all** its features as documented by
@@ -98,7 +98,7 @@ answers (`src/scheme.c`):
 
 ```scheme
 (status)
-(spec #:name "r7rs")
+(spec #:name "lisp")
 (curate #:min_len 16 #:max_len 65536 #:round 4)
 ```
 

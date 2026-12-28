@@ -102,14 +102,14 @@ if printf '%s' "$OUT" | grep -q '"libpq": false'; then
 fi
 
 # --- 6. The spec command serves the embedded reference standards ----
-# {"command": "spec", "name": "r7rs"} answers the R7RS report of the
+# {"command": "spec", "name": "lisp"} answers the R7RS report of the
 # Scheme language (version de developpement) archived under
 # docs/standards/r7rs/ in the GNU AI repo.
-OUT=$(printf '%s\n' '{"command": "spec", "name": "r7rs"}' | "$BINARY" 2>/dev/null)
+OUT=$(printf '%s\n' '{"command": "spec", "name": "lisp"}' | "$BINARY" 2>/dev/null)
 printf '%s' "$OUT" | grep -q '"command": "spec"' \
     || fail "spec must answer with the command field: $OUT"
-printf '%s' "$OUT" | grep -q '"spec": "r7rs"' \
-    || fail "spec must answer with the r7rs name: $OUT"
+printf '%s' "$OUT" | grep -q '"spec": "lisp"' \
+    || fail "spec must answer with the lisp name: $OUT"
 printf '%s' "$OUT" | grep -q '"version": "dev"' \
     || fail "spec must carry the dev version: $OUT"
 printf '%s' "$OUT" | grep -q 'standards.scheme.org/official/r7rs.pdf' \
@@ -136,9 +136,9 @@ OUT=$(printf '%s\n' '(status)' | "$BINARY" 2>/dev/null)
 printf '%s' "$OUT" | grep -q '^{"connected":' \
     || fail "scheme (status) must answer the status line: $OUT"
 
-OUT=$(printf '%s\n' '(spec #:name "r7rs")' | "$BINARY" 2>/dev/null)
+OUT=$(printf '%s\n' '(spec #:name "lisp")' | "$BINARY" 2>/dev/null)
 printf '%s' "$OUT" | grep -q '"command": "spec"' \
-    || fail "scheme (spec #:name \"r7rs\") must serve r7rs: $OUT"
+    || fail "scheme (spec #:name \"lisp\") must serve lisp: $OUT"
 printf '%s' "$OUT" | grep -q '"srfi_count": 75' \
     || fail "scheme spec must carry all the scheme features: $OUT"
 

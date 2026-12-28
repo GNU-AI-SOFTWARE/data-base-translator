@@ -41,7 +41,7 @@ enum dbt_kind
     DBT_REQ_STATUS,        /* {"status": true} */
     DBT_REQ_SELECT,        /* {"select": ..., "where": {...}, "limit": n} */
     DBT_REQ_CURATE,        /* {"command": "curate", ...} — phase 7.2 */
-    DBT_REQ_SPEC,          /* {"command": "spec", "name": "r7rs"} — reference */
+    DBT_REQ_SPEC,          /* {"command": "spec", "name": "lisp"} — reference */
                            /*  standard embarquee (version dev), ex. le  */
                            /*  R7RS du langage Scheme                      */
   };
@@ -193,7 +193,7 @@ struct dbt_request
      * (unlimited), round 4 significant digits for the semantic
      * checksum. */
     const char      *command;          /* "curate" or "spec" when set */
-    /* DBT_REQ_SPEC: {"command": "spec", "name": "r7rs"} — the name
+    /* DBT_REQ_SPEC: {"command": "spec", "name": "lisp"} — the name
      * references the parse arena and is required. */
     const char      *spec_name;
     bool             has_spec_name;
@@ -236,7 +236,7 @@ size_t dbt_response_curate (char *buf, size_t cap, long long dataset_id,
                             long dropped_balance);
 size_t dbt_response_select (char *buf, size_t cap,
                             const char *rows_json, long count);
-/* {"command": "spec", "name": "r7rs", ...} — embedded reference
+/* {"command": "spec", "name": "lisp", ...} — embedded reference
  * standard (version dev): identity + scope of the document. */
 size_t dbt_response_spec (char *buf, size_t cap, const char *name);
 

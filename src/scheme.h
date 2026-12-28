@@ -6,7 +6,7 @@
  *
  * Une ligne qui commence par '(' est une S-expression :
  *   (status)
- *   (spec "r7rs")   ou   (spec #:name "r7rs")
+ *   (spec "lisp")   ou   (spec #:name "lisp")
  *   (curate #:min_len 16 #:max_len 65536 #:max_per_source 0 #:round 4)
  *
  * Mêmes commandes et mêmes mots-clés que le JSON ('#:' = keyword R7RS),

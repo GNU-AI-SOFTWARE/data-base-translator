@@ -519,7 +519,7 @@ dbt_parse_scheme (const char *line, size_t len,
           s_fail (req, DBT_INVALID_KEY, k.str);
           return -1;
         }
-      /* valeur positionnelle : une seule, pour (spec "r7rs") */
+      /* valeur positionnelle : une seule, pour (spec "lisp") */
       if (!positional_done && kind == DBT_REQ_SPEC)
         {
           positional_done = true;

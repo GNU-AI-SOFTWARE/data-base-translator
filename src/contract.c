@@ -1376,7 +1376,7 @@ dbt_parse (const char *line, size_t len,
         }
       else if (strncmp (key, "name", 5) == 0)
         {
-          /* {"command": "spec", "name": "r7rs"} — the name references
+          /* {"command": "spec", "name": "lisp"} — the name references
            * the parse arena; validated once the command is known. */
           size_t l = 0;
 
