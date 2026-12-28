@@ -93,3 +93,4 @@ src/db-translator
 /src/db-translator-repl
 /tests/test_contract
 src/agents_data.*
+tests/test_curate

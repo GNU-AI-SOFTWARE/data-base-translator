@@ -23,4 +23,4 @@ test_curate_SOURCES = test_curate.c
 test_curate_CPPFLAGS = $(AM_CPPFLAGS)
 test_curate_LDADD = $(top_builddir)/src/libdbtcore.a -lm
 
-EXTRA_DIST = test_cli.sh test_protocol.sh test_scheme.sh test_pg.sh test_curate_e2e.sh test_tenant_isolation.sh test_encryption.sh test_metrics_debug.sh
+EXTRA_DIST = test_cli.sh test_protocol.sh test_scheme.sh test_pg.sh test_security.sh test_curate_e2e.sh test_tenant_isolation.sh test_encryption.sh test_metrics_debug.sh

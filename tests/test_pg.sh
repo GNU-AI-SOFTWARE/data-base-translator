@@ -67,7 +67,15 @@ for tool in initdb pg_ctl createdb psql; do
 done
 
 WORK=$(mktemp -d)
-PORT=5499
+# Pick a free TCP port instead of a fixed one: a leftover postmaster
+# of a previous run on a hardcoded port must not fail (or worse, be
+# talked to) — bind port 0, read the assigned port, close.
+if command -v python3 >/dev/null 2>&1; then
+    PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+else
+    PORT=5499
+fi
+[ -n "$PORT" ] || PORT=5499
 # The socket lives in the work directory: no privilege on
 # /var/run/postgresql, and no collision with any system cluster.
 mkdir -p "$WORK/sock"

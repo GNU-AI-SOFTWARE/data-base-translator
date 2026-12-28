@@ -45,9 +45,10 @@ say "test_tenant_isolation: using database from DB_CONNINFO=$CONNINFO"
 # Args: role_suffix (1=alice, 2=bob), tenant_id (app.tenant_id), query
 PGHOST=$(echo "$CONNINFO" | sed -n 's/.*host=\([^ ]*\).*/\1/p'); PGHOST=${PGHOST:-127.0.0.1}
 PGDATABASE=$(echo "$CONNINFO" | sed -n 's/.*dbname=\([^ ]*\).*/\1/p'); PGDATABASE=${PGDATABASE:-gnuai}
+PGPORT=$(echo "$CONNINFO" | sed -n 's/.*port=\([^ ]*\).*/\1/p'); PGPORT=${PGPORT:-5432}
 as_tenant() {
     role_suffix=$1; tenant_id=$2; query=$3
-    PGPASSWORD=testpass psql -h "$PGHOST" -U "tenant_t$role_suffix" -d "$PGDATABASE" \
+    PGPASSWORD=testpass psql -h "$PGHOST" -p "$PGPORT" -U "tenant_t$role_suffix" -d "$PGDATABASE" \
         -tAc "SET app.tenant_id = '$tenant_id'; $query" 2>/dev/null | tail -1
 }
 
@@ -234,7 +235,7 @@ ALICE_QUOTA_FULL=$(as_tenant 1 $TID_ALICE "SELECT CASE WHEN (SELECT COUNT(*) FRO
 
 # --- 8. Test that tenant_write policy blocks cross-tenant writes ----------
 say "test_tenant_isolation: testing write isolation..."
-CROSS_WRITE=$(PGPASSWORD=testpass psql -h "$PGHOST" -U tenant_t1 -d "$PGDATABASE" -tAc "
+CROSS_WRITE=$(PGPASSWORD=testpass psql -h "$PGHOST" -p "$PGPORT" -U tenant_t1 -d "$PGDATABASE" -tAc "
 SET app.tenant_id = '$TID_ALICE';
 INSERT INTO runs (descriptor, aggregate_strategy, tenant_id) VALUES ('{\"evil\":true}', 'majority', $TID_BOB) RETURNING id;" 2>&1)
 # This should fail with RLS policy violation

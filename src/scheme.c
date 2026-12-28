@@ -24,7 +24,14 @@ struct ssc
     size_t pos, len;
     char *arena;
     size_t cap, used;
+    int depth;          /* recursion guard of s_value (see below) */
   };
+
+/* s_value recurses on reader macros (' ` , ,@ #') and on (quote ...);
+ * the recursion depth is bounded by the line length, which alone is
+ * not a safe bound for the stack on every build (-O0 keeps real
+ * frames).  No legitimate instruction nests anywhere near this. */
+#define SSC_MAX_DEPTH 512
 
 static void
 s_skip_ws (struct ssc *sc)
@@ -166,8 +173,29 @@ struct sval
     int boolean;
   };
 
+static struct sval s_value_impl (struct ssc *sc);
+
+/* Bounded entry point: s_value_impl recurses through s_value on
+ * reader macros (' ` , ,@ #') and (quote ...); the depth cap keeps
+ * the stack safe on every build (no tail-call guarantee at -O0). */
 static struct sval
 s_value (struct ssc *sc)
+{
+  struct sval v;
+
+  if (sc->depth >= SSC_MAX_DEPTH)
+    {
+      v.kind = SVAL_NONE; v.str = NULL; v.num = 0; v.boolean = 0;
+      return v;                         /* nesting too deep */
+    }
+  sc->depth++;
+  v = s_value_impl (sc);
+  sc->depth--;
+  return v;
+}
+
+static struct sval
+s_value_impl (struct ssc *sc)
 {
   struct sval v;
   char c;
@@ -426,6 +454,7 @@ dbt_parse_scheme (const char *line, size_t len,
   sc.arena = scratch;
   sc.cap = scratch_cap;
   sc.used = 0;
+  sc.depth = 0;
 
   s_skip_ws (&sc);
   if (s_peek (&sc) == '\'' || s_peek (&sc) == '`')   /* '(c) or `(c) */

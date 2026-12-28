@@ -874,6 +874,23 @@ pg_select (enum dbt_table table, const char *where_col,
     default:                      cols = sel_training; break;
     }
 
+  /* Defense in depth: where_col is interpolated into the SQL text
+   * below (only identifiers can never be bound parameters), so it
+   * is re-checked HERE against the frozen column whitelist of the
+   * table, not only in the parser.  Anything else is refused before
+   * the query is built — a non-whitelisted column can never reach
+   * PQexecParams as SQL text. */
+  if (where_col != NULL)
+    {
+      bool known = false;
+
+      for (int i = 0; cols[i].name != NULL; i++)
+        if (strcmp (where_col, cols[i].name) == 0)
+          known = true;
+      if (!known)
+        return DBT_ST_INVALID;
+    }
+
   /* Build the SELECT list from the whitelist. */
   {
     size_t off = 0;
