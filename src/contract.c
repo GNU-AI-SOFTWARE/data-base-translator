@@ -502,6 +502,28 @@ span_to_integer (const char *s, long long *out)
   return true;
 }
 
+/* A JSON number that is a non-negative integer, exactly as the
+ * Scheme reader's s_num_int reads it: 1e3 is 1000, not 1 (the two
+ * syntaxes must agree on the value of a curation parameter — the
+ * atol() once used here stopped at the 'e' and read 1).  Rejects
+ * non-numbers, fractions, negatives, NaN/inf and out-of-range
+ * magnitudes. */
+static bool
+span_to_nonneg_long (const char *s, long *out)
+{
+  char *end;
+  double d = strtod (s, &end);
+
+  if (end == s || *end != '\0')
+    return false;
+  if (!(d >= 0.0 && d < 9.0e18))     /* also rejects NaN and inf */
+    return false;
+  if (d != (double) (long) d)
+    return false;
+  *out = (long) d;
+  return true;
+}
+
 /* checksum: exactly 64 characters, all lowercase hex. */
 static bool
 span_is_checksum (const char *s)
@@ -1412,8 +1434,9 @@ dbt_parse (const char *line, size_t len,
             }
           memcpy (numbuf, sc.s + v0, v1 - v0);
           numbuf[v1 - v0] = '\0';
-          v = atol (numbuf);
-          if (v < 0)
+          /* Same reading as the Scheme reader (s_num_int): 1e3 is
+           * 1000; fractions and non-numbers are refused. */
+          if (!span_to_nonneg_long (numbuf, &v))
             {
               req->invalid = DBT_INVALID_VALUE;
               set_detail (req, key);
@@ -1533,6 +1556,15 @@ dbt_parse (const char *line, size_t len,
 
               if (!span_to_integer (numbuf, &lv))
                 lv = 1000000000LL;   /* saturate: digits-only already */
+              if (lv < 0)
+                {
+                  /* A negative LIMIT would fail at the server as a
+                   * transport error (EIO, no answer line); refuse it
+                   * here as a readable invalid value. */
+                  req->invalid = DBT_INVALID_VALUE;
+                  strcpy (req->invalid_detail, "limit");
+                  return;
+                }
               req->sel_limit = lv > 1000000000LL ? 1000000000LL : (long) lv;
             }
             req->sel_has_limit = true;
@@ -1743,6 +1775,24 @@ dbt_parse (const char *line, size_t len,
                        DBT_MAX_KEY);
               req->invalid_detail[DBT_MAX_KEY] = '\0';
               return;
+            }
+          /* Numeric columns (id, run_id, version in the whitelists
+           * above) reject a non-integer value HERE: the server would
+           * fail the comparison with a type error, which the storage
+           * layer reports as a transport failure (EIO, no answer
+           * line).  A readable invalid is answered instead. */
+          if (strcmp (req->sel_where_col, "id") == 0
+              || strcmp (req->sel_where_col, "run_id") == 0
+              || strcmp (req->sel_where_col, "version") == 0)
+            {
+              if (!span_is_integer (req->sel_where_val))
+                {
+                  req->invalid = DBT_INVALID_TYPE;
+                  strncpy (req->invalid_detail, req->sel_where_col,
+                           DBT_MAX_KEY);
+                  req->invalid_detail[DBT_MAX_KEY] = '\0';
+                  return;
+                }
             }
         }
       if (!req->sel_has_limit)

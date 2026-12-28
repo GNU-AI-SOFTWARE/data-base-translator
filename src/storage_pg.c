@@ -146,6 +146,8 @@ tenant_param (char *buf, size_t n)
 #define STMT_SEL_FEEDBACK   "dbt_sel_feedback"
 #define STMT_INS_CURATED    "dbt_ins_curated"     /* phase 7.2 */
 #define STMT_SCAN_TRAINING  "dbt_scan_training"   /* phase 7.2 */
+#define STMT_SEL_RUN_TENANT "dbt_sel_run_tenant"  /* phase 9.2 audit: incidents
+                                                     run_id ownership check */
 
 /* PostgreSQL type OIDs, so the server never has to infer: the
  * contract decides the types, not the values of the day. */
@@ -243,8 +245,15 @@ prepare_statements (void)
     "SELECT id, source_url, content, checksum FROM training_data"
     " WHERE tenant_id IS NOT DISTINCT FROM $1"
     " ORDER BY id";
+  /* Phase 9.2 audit: incidents.run_id must not cross tenants — the
+   * referenced run must belong to the current tenant (IS NOT
+   * DISTINCT FROM, so system rows match the system tenant only). */
+  static const Oid sel_run_types[2] = { OID_INT8, OID_INT8 };
+  static const char sel_run_sql[] =
+    "SELECT id FROM runs WHERE id = $1"
+    " AND tenant_id IS NOT DISTINCT FROM $2";
 
-  PGresult *res[12];
+  PGresult *res[13];
   bool ok = true;
 
   res[0] = PQprepare (pg.conn, STMT_INS_RUNS, ins_runs_sql, 4,
@@ -271,8 +280,10 @@ prepare_statements (void)
                        ins_cur_types);
   res[11] = PQprepare (pg.conn, STMT_SCAN_TRAINING, scan_tr_sql, 1,
                        scan_tr_types);
+  res[12] = PQprepare (pg.conn, STMT_SEL_RUN_TENANT, sel_run_sql, 2,
+                       sel_run_types);
 
-  for (int i = 0; i < 12; i++)
+  for (int i = 0; i < 13; i++)
     {
       if (res[i] == NULL || PQresultStatus (res[i]) != PGRES_COMMAND_OK)
         ok = false;
@@ -460,9 +471,14 @@ quota_allows (const char *table_name)
    * compare against the quota.  NULL quota = unlimited. */
   snprintf (sql, sizeof sql,
             "SELECT q.max_models, q.max_runs, q.max_training_mb,"
+            " q.max_curated,"
             " (SELECT COUNT(*) FROM %s WHERE tenant_id = %ld) AS cnt,"
-            " (SELECT COALESCE(SUM(LENGTH(content))::numeric / 1048576,"
-            " 0)"
+            /* octet_length, not LENGTH: the quota bounds BYTES stored,
+             * and LENGTH() counts characters (a 2-byte UTF-8 char
+             * counts 1) — a multibyte content would slip past the
+             * MB quota (phase 9.2 audit). */
+            " (SELECT COALESCE(SUM(octet_length(content))::numeric"
+            " / 1048576, 0)"
             "  FROM training_data WHERE tenant_id = %ld) AS mb"
             " FROM tenant_quotas q"
             " JOIN tenants t ON t.id = q.tenant_id"
@@ -476,8 +492,9 @@ quota_allows (const char *table_name)
       const char *max_models = PQgetvalue (res, 0, 0);
       const char *max_runs = PQgetvalue (res, 0, 1);
       const char *max_training_mb = PQgetvalue (res, 0, 2);
-      long cnt = atol (PQgetvalue (res, 0, 3));
-      long mb = atol (PQgetvalue (res, 0, 4));
+      const char *max_curated = PQgetvalue (res, 0, 3);
+      long cnt = atol (PQgetvalue (res, 0, 4));
+      long mb = atol (PQgetvalue (res, 0, 5));
 
       /* Check quota depending on the table */
       if (strcmp (table_name, "models") == 0
@@ -489,6 +506,9 @@ quota_allows (const char *table_name)
       else if (strcmp (table_name, "training_data") == 0
                && PQgetisnull (res, 0, 2) == 0)
         allowed = mb < atol (max_training_mb);
+      else if (strcmp (table_name, "curated_datasets") == 0
+               && PQgetisnull (res, 0, 3) == 0)
+        allowed = cnt < atol (max_curated);
     }
   if (res != NULL)
     PQclear (res);
@@ -737,6 +757,7 @@ pg_insert_incidents (const struct dbt_row_incident *row, long long *id)
 {
   char run_id_buf[32];
   char inst_id_buf[32];
+  char tenant_buf[32];
   const char *values[3];
   const int lengths[3] = { 0, 0, 0 };
 
@@ -750,6 +771,41 @@ pg_insert_incidents (const struct dbt_row_incident *row, long long *id)
       values[1] = inst_id_buf;
     }
   values[2] = row->kind;
+
+  /* Phase 9.2 audit: the incidents.run_id foreign key must not cross
+   * tenants.  The base constraint only checks existence, so the
+   * translator verifies ownership itself: the referenced run must
+   * belong to the current tenant (system tenant: the NULL-tenant
+   * system rows).  A cross-tenant run_id is rejected as invalid. */
+  if (pg.tenant_id != 0)
+    {
+      const char *chk[2] =
+        { run_id_buf, tenant_param (tenant_buf, sizeof tenant_buf) };
+      const int chk_len[2] = { 0, 0 };
+      PGresult *res;
+      enum dbt_storage_status out = DBT_ST_INVALID;
+
+      if (!ensure_connected ())
+        return DBT_ST_TRANSPORT;
+      res = PQexecPrepared (pg.conn, STMT_SEL_RUN_TENANT, 2, chk,
+                            chk_len, NULL, 0);
+      if (res != NULL && PQresultStatus (res) == PGRES_TUPLES_OK)
+        {
+          if (PQntuples (res) == 1)
+            out = DBT_ST_OK;        /* run owned by this tenant */
+          else
+            out = DBT_ST_INVALID;   /* no such run for this tenant */
+        }
+      else
+        {
+          note_pg_error ();
+          out = DBT_ST_TRANSPORT;
+        }
+      if (res != NULL)
+        PQclear (res);
+      if (out != DBT_ST_OK)
+        return out;
+    }
 
   return exec_prepared_id (STMT_INS_INCIDENTS, values, lengths, 3, id);
 }
@@ -1192,6 +1248,12 @@ pg_insert_curated (const struct dbt_row_curated *row, long long *id)
   char tenant_buf[32];
   const char *values[6];
   const int lengths[6] = { 0, 0, 0, 0, 0, 0 };
+
+  /* Phase 9.2 audit: curate is quota-capped like every other write —
+   * the tenant's curated_datasets manifests are bounded by
+   * max_curated (NULL = unlimited). */
+  if (!quota_allows ("curated_datasets"))
+    return DBT_ST_INVALID;
 
   values[0] = row->params;
   values[1] = row->dataset_hash;

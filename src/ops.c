@@ -443,6 +443,7 @@ ops_process_line (const char *line, size_t len)
       set_response (dbt_response_invalid (
                       ops_slot, sizeof ops_slot, DBT_INVALID_FIELD,
                       req.table == DBT_TABLE_RUN_INSTANCES
+                        || req.table == DBT_TABLE_INCIDENTS
                         ? "run_id" : "row"));
       return 0;
     case DBT_ST_TRANSPORT:

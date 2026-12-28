@@ -18,7 +18,10 @@ CREATE TABLE IF NOT EXISTS training_data (
     fetched_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     http_status INT,
     content     TEXT NOT NULL,
-    checksum    CHAR(64) NOT NULL UNIQUE      -- SHA-256, anti-duplicate
+    checksum    CHAR(64) NOT NULL              -- SHA-256, anti-duplicate
+                                               -- PER TENANT (unique index
+                                               -- ux_training_data_tenant_checksum
+                                               -- in phase 9.2 below)
 );
 
 -- Each orchestrated run
@@ -84,14 +87,14 @@ CREATE TABLE IF NOT EXISTS feedback (
 );
 
 -- Versioned neuron models (phase B4): the serialized .nn payload,
--- one row per (name, version); the highest version is current.
+-- one row per (name, version) PER TENANT; the highest version is
+-- current.
 CREATE TABLE IF NOT EXISTS models (
     id          BIGSERIAL PRIMARY KEY,
     name        TEXT NOT NULL,                -- e.g. "sigmoid-default"
     version     INT NOT NULL,                 -- monotonic per name
     payload     TEXT NOT NULL,                -- .nn model, hex-encoded (binary)
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (name, version)
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Users allowed in the remote mode (inference-translator)
@@ -237,9 +240,14 @@ CREATE TABLE IF NOT EXISTS tenant_quotas (
     max_runs        INT,                      -- NULL = unlimited
     max_training_mb INT,                      -- NULL = unlimited (training_data content size in MB)
     max_storage_mb  INT,                      -- NULL = unlimited (total content size in MB)
+    max_curated     INT,                      -- NULL = unlimited (curated_datasets manifests)
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (tenant_id)
 );
+
+-- Phase 9.2 audit: the curated-dataset cap column, added idempotently
+-- for bases created before the column existed.
+ALTER TABLE tenant_quotas ADD COLUMN IF NOT EXISTS max_curated INT;
 
 -- Tenant ownership columns added to tenant-scoped tables.
 -- These are nullable for backward compatibility with rows written
@@ -251,6 +259,18 @@ ALTER TABLE models        ADD COLUMN IF NOT EXISTS tenant_id BIGINT REFERENCES t
 ALTER TABLE feedback      ADD COLUMN IF NOT EXISTS tenant_id BIGINT REFERENCES tenants(id);
 ALTER TABLE curated_datasets ADD COLUMN IF NOT EXISTS tenant_id BIGINT REFERENCES tenants(id);
 ALTER TABLE eval_runs     ADD COLUMN IF NOT EXISTS tenant_id BIGINT REFERENCES tenants(id);
+
+-- Uniqueness is TENANT-SCOPED (phase 9.2 security audit): a checksum
+-- or a (name, version) pair is unique only WITHIN one tenant, so a
+-- "duplicate" answer can never reveal that ANOTHER tenant already
+-- holds the same value (cross-tenant existence oracle).  COALESCE
+-- keeps the legacy NULL-tenant (system) rows unique among themselves,
+-- i.e. the same IS NOT DISTINCT FROM semantics the translator uses
+-- in its own tenant predicates.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_training_data_tenant_checksum
+    ON training_data (COALESCE(tenant_id, 0), checksum);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_models_tenant_name_version
+    ON models (COALESCE(tenant_id, 0), name, version);
 
 -- Indexes for tenant-scoped queries
 CREATE INDEX IF NOT EXISTS idx_runs_tenant          ON runs(tenant_id);

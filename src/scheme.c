@@ -428,7 +428,12 @@ s_fail (struct dbt_request *req, enum dbt_invalid why, const char *detail)
 static bool
 s_num_int (struct sval v, long *out)
 {
-  if (v.kind != SVAL_NUM || v.num != (double) (long) v.num || v.num < 0)
+  /* Same reading as the JSON parser's span_to_nonneg_long: a finite
+   * non-negative integer in range (1e3 is 1000); the magnitude guard
+   * also keeps the (long) cast defined. */
+  if (v.kind != SVAL_NUM || !(v.num >= 0.0 && v.num < 9.0e18))
+    return false;
+  if (v.num != (double) (long) v.num)
     return false;
   *out = (long) v.num;
   return true;
