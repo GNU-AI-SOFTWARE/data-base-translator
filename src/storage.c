@@ -457,6 +457,11 @@ unavailable (void)
   return DBT_ST_TRANSPORT;
 }
 
+/* One-line stub for the driver-less build: silence the parameters
+ * (comma operator under a void cast) and fail as a transport
+ * error, exactly like a lost connection. */
+#define DBT_STUB(...) ((void) (__VA_ARGS__), unavailable ())
+
 /* Multi-tenant is a libpq-backend concept; without the driver the
  * tenant is a no-op (single in-memory tenant), so the repl build
  * still links and runs. */
@@ -480,9 +485,7 @@ dbt_insert_runs (const struct dbt_row_runs *row, long long *id)
 #ifdef HAVE_LIBPQ
   st = pg_insert_runs (row, id);
 #else
-  (void) row;
-  (void) id;
-  st = unavailable ();
+  st = DBT_STUB (row, id);
 #endif
   if (st == DBT_ST_OK)
     dbt_state.counters.runs++;
@@ -497,23 +500,15 @@ dbt_insert_runs (const struct dbt_row_runs *row, long long *id)
  * driver the read is a transport failure, like any other op. */
 enum dbt_storage_status
 dbt_select (enum dbt_table table, const char *where_col,
-            const char *where_val, bool where_is_num, long limit,
+            const char *where_val, long limit,
             bool order_desc, char *out, size_t cap, long *count)
 {
 #ifdef HAVE_LIBPQ
-  return pg_select (table, where_col, where_val, where_is_num, limit,
-                    order_desc, out, cap, count);
+  return pg_select (table, where_col, where_val, limit, order_desc,
+                    out, cap, count);
 #else
-  (void) table;
-  (void) where_col;
-  (void) where_val;
-  (void) where_is_num;
-  (void) limit;
-  (void) order_desc;
-  (void) out;
-  (void) cap;
-  (void) count;
-  return unavailable ();
+  return DBT_STUB (table, where_col, where_val, limit, order_desc,
+                   out, cap, count);
 #endif
 }
 
@@ -526,9 +521,7 @@ dbt_insert_run_instances (const struct dbt_row_instances *row,
 #ifdef HAVE_LIBPQ
   st = pg_insert_run_instances (row, id);
 #else
-  (void) row;
-  (void) id;
-  st = unavailable ();
+  st = DBT_STUB (row, id);
 #endif
   if (st == DBT_ST_OK)
     dbt_state.counters.run_instances++;
@@ -547,9 +540,7 @@ dbt_insert_incidents (const struct dbt_row_incident *row, long long *id)
 #ifdef HAVE_LIBPQ
   st = pg_insert_incidents (row, id);
 #else
-  (void) row;
-  (void) id;
-  st = unavailable ();
+  st = DBT_STUB (row, id);
 #endif
   if (st == DBT_ST_INVALID)
     dbt_state.counters.invalid++;
@@ -565,9 +556,7 @@ dbt_insert_aggregator_state (const struct dbt_row_aggregator *row,
 #ifdef HAVE_LIBPQ
   st = pg_insert_aggregator (row, id);
 #else
-  (void) row;
-  (void) id;
-  st = unavailable ();
+  st = DBT_STUB (row, id);
 #endif
   if (st == DBT_ST_INVALID)
     dbt_state.counters.invalid++;
@@ -582,9 +571,7 @@ dbt_insert_ingest_jobs (const struct dbt_row_ingest *row, long long *id)
 #ifdef HAVE_LIBPQ
   st = pg_insert_ingest (row, id);
 #else
-  (void) row;
-  (void) id;
-  st = unavailable ();
+  st = DBT_STUB (row, id);
 #endif
   if (st == DBT_ST_OK)
     dbt_state.counters.ingest_jobs++;
@@ -601,9 +588,7 @@ dbt_insert_feedback (const struct dbt_row_feedback *row, long long *id)
 #ifdef HAVE_LIBPQ
   st = pg_insert_feedback (row, id);
 #else
-  (void) row;
-  (void) id;
-  st = unavailable ();
+  st = DBT_STUB (row, id);
 #endif
   if (st == DBT_ST_DUPLICATE)
     dbt_state.counters.duplicates++;
@@ -620,9 +605,7 @@ dbt_insert_model (const struct dbt_row_model *row, long long *id)
 #ifdef HAVE_LIBPQ
   st = pg_insert_model (row, id);
 #else
-  (void) row;
-  (void) id;
-  st = unavailable ();
+  st = DBT_STUB (row, id);
 #endif
   if (st == DBT_ST_INVALID)
     dbt_state.counters.invalid++;
@@ -638,9 +621,7 @@ dbt_insert_training_data (const struct dbt_row_training *row,
 #ifdef HAVE_LIBPQ
   st = pg_insert_training_data (row, id);
 #else
-  (void) row;
-  (void) id;
-  st = unavailable ();
+  st = DBT_STUB (row, id);
 #endif
   if (st == DBT_ST_OK)
     dbt_state.counters.training_data++;
@@ -659,9 +640,7 @@ dbt_insert_curated (const struct dbt_row_curated *row, long long *id)
 #ifdef HAVE_LIBPQ
   st = pg_insert_curated (row, id);
 #else
-  (void) row;
-  (void) id;
-  st = unavailable ();
+  st = DBT_STUB (row, id);
 #endif
   if (st == DBT_ST_INVALID)
     dbt_state.counters.invalid++;
@@ -674,9 +653,7 @@ dbt_scan_training (dbt_scan_cb cb, void *ctx)
 #ifdef HAVE_LIBPQ
   return pg_scan_training (cb, ctx);
 #else
-  (void) cb;
-  (void) ctx;
-  return unavailable ();
+  return DBT_STUB (cb, ctx);
 #endif
 }
 

@@ -87,8 +87,11 @@ register_tenant (void)
   if (pg.tenant_id == 0)
     return 0;  /* system tenant: no row needed */
 
+  /* Already registered (e.g. after a reconnect): the answer is the
+   * tenant ROW id, never the UID — app.tenant_id and every
+   * tenant_id predicate use the row id (phase 9.2 audit A11). */
   if (pg.tenant_registered)
-    return pg.tenant_id;
+    return pg.tenant_row_id;
 
   /* Upsert: insert the tenant if absent, then read its id */
   char sql[256];
@@ -179,6 +182,17 @@ note_pg_error (void)
  *  Returns true when the backend is ready to serve a write.
  * ------------------------------------------------------------------- */
 
+/* One row of the frozen prepared-statement set: name, SQL text,
+ * parameter count and the explicit type OIDs (the server never
+ * infers types from values). */
+struct stmt_def
+  {
+    const char *name;
+    const char *sql;
+    int         nparams;
+    const Oid  *types;
+  };
+
 static bool
 prepare_statements (void)
 {
@@ -189,106 +203,95 @@ prepare_statements (void)
   static const Oid ins_tr_types[5] =
     { OID_TEXT, OID_INT4, OID_TEXT, OID_TEXT, OID_INT8 };
   static const Oid sel_types[2] = { OID_TEXT, OID_INT8 };
-
-  static const char ins_runs_sql[] =
-    "INSERT INTO runs (descriptor, aggregate_strategy, final_output,"
-    " tenant_id) VALUES ($1, $2, $3, $4) RETURNING id";
-  static const char ins_ins_sql[] =
-    "INSERT INTO run_instances (run_id, topology, seed, input, output,"
-    " score, status, tenant_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"
-    " RETURNING id";
-  static const char ins_tr_sql[] =
-    "INSERT INTO training_data (source_url, http_status, content,"
-    " checksum, tenant_id) VALUES ($1, $2, $3, $4, $5) RETURNING id";
-  static const Oid ins_inc_types[3] =
-    { OID_INT8, OID_INT8, OID_TEXT };
-  static const char ins_inc_sql[] =
-    "INSERT INTO incidents (run_id, instance_id, kind)"
-    " VALUES ($1, $2, $3) RETURNING id";
+  static const Oid ins_inc_types[3] = { OID_INT8, OID_INT8, OID_TEXT };
   static const Oid ins_ing_types[3] = { OID_TEXT, OID_TEXT, OID_INT4 };
-  static const char ins_ing_sql[] =
-    "INSERT INTO ingest_jobs (source_url, status, records_added)"
-    " VALUES ($1, $2, $3) RETURNING id";
   static const Oid ins_agg_types[3] = { OID_TEXT, OID_FLOAT4, OID_INT4 };
-  static const char ins_agg_sql[] =
-    "INSERT INTO aggregator_state (topology, weight, version)"
-    " VALUES ($1, $2, $3) RETURNING id";
   static const Oid ins_fb_types[5] =
     { OID_TEXT, OID_TEXT, OID_TEXT, OID_TEXT, OID_INT8 };
-  static const char ins_fb_sql[] =
-    "INSERT INTO feedback (prompt, response, rating, source_url,"
-    " tenant_id)"
-    " VALUES ($1, $2, $3, $4, $5) RETURNING id";
   static const Oid ins_model_types[4] = { OID_TEXT, OID_INT4, OID_TEXT, OID_INT8 };
-  static const char ins_model_sql[] =
-    "INSERT INTO models (name, version, payload, tenant_id)"
-    " VALUES ($1, $2, $3, $4) RETURNING id";
-  static const char sel_sql[] =
-    "SELECT id FROM training_data WHERE checksum = $1"
-    " AND tenant_id IS NOT DISTINCT FROM $2";
-  /* Phase 5.2: feedback ingestion is idempotent — the schema is frozen
-   * (no new UNIQUE column), so the duplicate test is a lookup on the
-   * natural key (prompt, response) before the INSERT. */
-  static const char sel_fb_sql[] =
-    "SELECT id FROM feedback WHERE prompt = $1 AND response = $2"
-    " AND tenant_id IS NOT DISTINCT FROM $3";
   static const Oid sel_fb_types[3] = { OID_TEXT, OID_TEXT, OID_INT8 };
-  /* Phase 7.2: curation manifest + full training scan. */
   static const Oid ins_cur_types[6] =
     { OID_TEXT, OID_TEXT, OID_INT8, OID_TEXT, OID_TEXT, OID_INT8 };
-  static const char ins_cur_sql[] =
-    "INSERT INTO curated_datasets (params, dataset_hash, rows,"
-    " selection, stats, tenant_id)"
-    " VALUES ($1::jsonb, $2, $3, $4::jsonb, $5::jsonb, $6) RETURNING id";
   static const Oid scan_tr_types[1] = { OID_INT8 };
-  static const char scan_tr_sql[] =
-    "SELECT id, source_url, content, checksum FROM training_data"
-    " WHERE tenant_id IS NOT DISTINCT FROM $1"
-    " ORDER BY id";
-  /* Phase 9.2 audit: incidents.run_id must not cross tenants — the
-   * referenced run must belong to the current tenant (IS NOT
-   * DISTINCT FROM, so system rows match the system tenant only). */
   static const Oid sel_run_types[2] = { OID_INT8, OID_INT8 };
-  static const char sel_run_sql[] =
-    "SELECT id FROM runs WHERE id = $1"
-    " AND tenant_id IS NOT DISTINCT FROM $2";
 
-  PGresult *res[13];
+  static const struct stmt_def defs[] =
+    {
+      { STMT_INS_RUNS,
+        "INSERT INTO runs (descriptor, aggregate_strategy, final_output,"
+        " tenant_id) VALUES ($1, $2, $3, $4) RETURNING id",
+        4, ins_runs_types },
+      { STMT_INS_INSTANCES,
+        "INSERT INTO run_instances (run_id, topology, seed, input, output,"
+        " score, status, tenant_id)"
+        " VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+        8, ins_ins_types },
+      { STMT_INS_TRAINING,
+        "INSERT INTO training_data (source_url, http_status, content,"
+        " checksum, tenant_id) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        5, ins_tr_types },
+      { STMT_INS_INCIDENTS,
+        "INSERT INTO incidents (run_id, instance_id, kind)"
+        " VALUES ($1, $2, $3) RETURNING id",
+        3, ins_inc_types },
+      { STMT_SEL_CHECKSUM,
+        "SELECT id FROM training_data WHERE checksum = $1"
+        " AND tenant_id IS NOT DISTINCT FROM $2",
+        2, sel_types },
+      { STMT_INS_INGEST,
+        "INSERT INTO ingest_jobs (source_url, status, records_added)"
+        " VALUES ($1, $2, $3) RETURNING id",
+        3, ins_ing_types },
+      { STMT_INS_AGG,
+        "INSERT INTO aggregator_state (topology, weight, version)"
+        " VALUES ($1, $2, $3) RETURNING id",
+        3, ins_agg_types },
+      { STMT_INS_FEEDBACK,
+        "INSERT INTO feedback (prompt, response, rating, source_url,"
+        " tenant_id) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        5, ins_fb_types },
+      { STMT_INS_MODEL,
+        "INSERT INTO models (name, version, payload, tenant_id)"
+        " VALUES ($1, $2, $3, $4) RETURNING id",
+        4, ins_model_types },
+      /* Phase 5.2: feedback ingestion is idempotent — the schema is
+       * frozen (no new UNIQUE column), so the duplicate test is a
+       * lookup on the natural key (prompt, response) first. */
+      { STMT_SEL_FEEDBACK,
+        "SELECT id FROM feedback WHERE prompt = $1 AND response = $2"
+        " AND tenant_id IS NOT DISTINCT FROM $3",
+        3, sel_fb_types },
+      /* Phase 7.2: curation manifest + full training scan. */
+      { STMT_INS_CURATED,
+        "INSERT INTO curated_datasets (params, dataset_hash, rows,"
+        " selection, stats, tenant_id)"
+        " VALUES ($1::jsonb, $2, $3, $4::jsonb, $5::jsonb, $6) RETURNING id",
+        6, ins_cur_types },
+      { STMT_SCAN_TRAINING,
+        "SELECT id, source_url, content, checksum FROM training_data"
+        " WHERE tenant_id IS NOT DISTINCT FROM $1"
+        " ORDER BY id",
+        1, scan_tr_types },
+      /* Phase 9.2 audit: incidents/run_instances run_id must not cross
+       * tenants — the referenced run must belong to the current tenant
+       * (IS NOT DISTINCT FROM, so system rows match the system tenant
+       * only). */
+      { STMT_SEL_RUN_TENANT,
+        "SELECT id FROM runs WHERE id = $1"
+        " AND tenant_id IS NOT DISTINCT FROM $2",
+        2, sel_run_types },
+    };
   bool ok = true;
 
-  res[0] = PQprepare (pg.conn, STMT_INS_RUNS, ins_runs_sql, 4,
-                      ins_runs_types);
-  res[1] = PQprepare (pg.conn, STMT_INS_INSTANCES, ins_ins_sql, 8,
-                      ins_ins_types);
-  res[2] = PQprepare (pg.conn, STMT_INS_TRAINING, ins_tr_sql, 5,
-                      ins_tr_types);
-  res[3] = PQprepare (pg.conn, STMT_INS_INCIDENTS, ins_inc_sql, 3,
-                      ins_inc_types);
-  res[4] = PQprepare (pg.conn, STMT_SEL_CHECKSUM, sel_sql, 2,
-                      sel_types);
-  res[5] = PQprepare (pg.conn, STMT_INS_INGEST, ins_ing_sql, 3,
-                      ins_ing_types);
-  res[6] = PQprepare (pg.conn, STMT_INS_AGG, ins_agg_sql, 3,
-                      ins_agg_types);
-  res[7] = PQprepare (pg.conn, STMT_INS_FEEDBACK, ins_fb_sql, 5,
-                      ins_fb_types);
-  res[8] = PQprepare (pg.conn, STMT_INS_MODEL, ins_model_sql, 4,
-                      ins_model_types);
-  res[9] = PQprepare (pg.conn, STMT_SEL_FEEDBACK, sel_fb_sql, 3,
-                      sel_fb_types);
-  res[10] = PQprepare (pg.conn, STMT_INS_CURATED, ins_cur_sql, 6,
-                       ins_cur_types);
-  res[11] = PQprepare (pg.conn, STMT_SCAN_TRAINING, scan_tr_sql, 1,
-                       scan_tr_types);
-  res[12] = PQprepare (pg.conn, STMT_SEL_RUN_TENANT, sel_run_sql, 2,
-                       sel_run_types);
-
-  for (int i = 0; i < 13; i++)
+  for (size_t i = 0; i < sizeof defs / sizeof defs[0]; i++)
     {
-      if (res[i] == NULL || PQresultStatus (res[i]) != PGRES_COMMAND_OK)
+      PGresult *res = PQprepare (pg.conn, defs[i].name, defs[i].sql,
+                                  defs[i].nparams, defs[i].types);
+
+      if (res == NULL || PQresultStatus (res) != PGRES_COMMAND_OK)
         ok = false;
-      if (res[i] != NULL)
-        PQclear (res[i]);
+      if (res != NULL)
+        PQclear (res);
     }
 
   return ok;
@@ -451,13 +454,17 @@ exec_prepared_id (const char *stmt, const char *const *values,
 /* ---------------------------------------------------------------------
  *  Phase 9.2: tenant quota enforcement.
  *  Before an insert, check that the tenant has not exceeded its quota
- *  for the target table.  Returns true when the insert is allowed.
+ *  for the target table.  INCOMING_BYTES is the size of the row about
+ *  to be written (its content for training_data, 0 for the row-count
+ *  quotas): the incoming row must fit INSIDE the quota, and the MB
+ *  quota is rounded UP (CEIL) so a partial megabyte already counts
+ *  (phase 9.2 audit A6).  Returns true when the insert is allowed.
  * ------------------------------------------------------------------- */
 static bool
-quota_allows (const char *table_name)
+quota_allows (const char *table_name, size_t incoming_bytes)
 {
   PGresult *res;
-  char sql[512];
+  char sql[640];
   bool allowed = true;
 
   if (pg.tenant_id == 0)
@@ -476,14 +483,17 @@ quota_allows (const char *table_name)
             /* octet_length, not LENGTH: the quota bounds BYTES stored,
              * and LENGTH() counts characters (a 2-byte UTF-8 char
              * counts 1) — a multibyte content would slip past the
-             * MB quota (phase 9.2 audit). */
-            " (SELECT COALESCE(SUM(octet_length(content))::numeric"
-            " / 1048576, 0)"
+             * MB quota.  The incoming row is added to the sum and
+             * CEIL rounds up: a row is allowed only when the total
+             * (existing + incoming) fits within max_training_mb. */
+            " (SELECT CEIL((COALESCE(SUM(octet_length(content)), 0)"
+            " + %zu)::numeric / 1048576)"
             "  FROM training_data WHERE tenant_id = %ld) AS mb"
             " FROM tenant_quotas q"
             " JOIN tenants t ON t.id = q.tenant_id"
             " WHERE t.uid = %ld",
-            table_name, pg.tenant_row_id, pg.tenant_row_id, pg.tenant_id);
+            table_name, pg.tenant_row_id, incoming_bytes,
+            pg.tenant_row_id, pg.tenant_id);
 
   res = PQexec (pg.conn, sql);
   if (res != NULL && PQresultStatus (res) == PGRES_TUPLES_OK
@@ -505,7 +515,7 @@ quota_allows (const char *table_name)
         allowed = cnt < atol (max_runs);
       else if (strcmp (table_name, "training_data") == 0
                && PQgetisnull (res, 0, 2) == 0)
-        allowed = mb < atol (max_training_mb);
+        allowed = mb <= atol (max_training_mb);
       else if (strcmp (table_name, "curated_datasets") == 0
                && PQgetisnull (res, 0, 3) == 0)
         allowed = cnt < atol (max_curated);
@@ -514,16 +524,6 @@ quota_allows (const char *table_name)
     PQclear (res);
 
   return allowed;
-}
-
-/* Phase 9.2: public wrapper — check quota for a table before insert.
- * Returns DBT_ST_INVALID when the quota is exceeded. */
-enum dbt_storage_status
-dbt_check_quota (const char *table_name)
-{
-  if (!quota_allows (table_name))
-    return DBT_ST_INVALID;
-  return DBT_ST_OK;
 }
 
 /* Phase 5.2: the existing id of a (prompt, response) feedback pair.
@@ -604,6 +604,47 @@ lookup_checksum (const char *checksum, long long *id)
   return out;
 }
 
+/* Phase 9.2 audit: a run_id must not cross tenants — the referenced
+ * run must belong to the current tenant (system tenant: the
+ * NULL-tenant system rows).  Used by both pg_insert_incidents and
+ * pg_insert_run_instances before the INSERT: the base constraint only
+ * checks existence, so the translator verifies ownership itself.
+ * Returns DBT_ST_OK when the run is owned by the current tenant,
+ * DBT_ST_INVALID when it is not (or does not exist for this tenant),
+ * DBT_ST_TRANSPORT on a lost connection. */
+static enum dbt_storage_status
+run_owned_by_tenant (const char *run_id_buf)
+{
+  char tenant_buf[32];
+  const char *chk[2] =
+    { run_id_buf, tenant_param (tenant_buf, sizeof tenant_buf) };
+  const int chk_len[2] = { 0, 0 };
+  PGresult *res;
+  enum dbt_storage_status out = DBT_ST_INVALID;
+
+  if (pg.tenant_id == 0)
+    return DBT_ST_OK;      /* system tenant: every run is its own */
+  if (!ensure_connected ())
+    return DBT_ST_TRANSPORT;
+  res = PQexecPrepared (pg.conn, STMT_SEL_RUN_TENANT, 2, chk,
+                        chk_len, NULL, 0);
+  if (res != NULL && PQresultStatus (res) == PGRES_TUPLES_OK)
+    {
+      if (PQntuples (res) == 1)
+        out = DBT_ST_OK;        /* run owned by this tenant */
+      else
+        out = DBT_ST_INVALID;   /* no such run for this tenant */
+    }
+  else
+    {
+      note_pg_error ();
+      out = DBT_ST_TRANSPORT;
+    }
+  if (res != NULL)
+    PQclear (res);
+  return out;
+}
+
 /* ---------------------------------------------------------------------
  *  Public backend functions
  * ------------------------------------------------------------------- */
@@ -644,7 +685,7 @@ pg_insert_runs (const struct dbt_row_runs *row, long long *id)
   const int lengths[4] = { 0, 0, 0, 0 };
 
   /* Phase 9.2: quota check */
-  if (!quota_allows ("runs"))
+  if (!quota_allows ("runs", 0))
     {
       debuglog (DEBUGLOG_WARN, "db", "quota exceeded, insert rejected",
                 "table", "runs", "tenant_id",
@@ -702,6 +743,15 @@ pg_insert_run_instances (const struct dbt_row_instances *row,
       values[7] = tenant_buf;
     }
 
+  /* Phase 9.2 audit (A1): same run-ownership check as incidents —
+   * a run_instances row must not reference another tenant's run. */
+  {
+    enum dbt_storage_status own = run_owned_by_tenant (run_id_buf);
+
+    if (own != DBT_ST_OK)
+      return own;
+  }
+
   return exec_prepared_id (STMT_INS_INSTANCES, values, lengths, 8, id);
 }
 
@@ -733,7 +783,7 @@ pg_insert_training_data (const struct dbt_row_training *row,
     }
 
   /* Phase 9.2: quota check on training_data size */
-  if (!quota_allows ("training_data"))
+  if (!quota_allows ("training_data", strlen (row->content)))
     return DBT_ST_INVALID;
 
   st = exec_prepared_id (STMT_INS_TRAINING, values, lengths, 5, id);
@@ -757,7 +807,6 @@ pg_insert_incidents (const struct dbt_row_incident *row, long long *id)
 {
   char run_id_buf[32];
   char inst_id_buf[32];
-  char tenant_buf[32];
   const char *values[3];
   const int lengths[3] = { 0, 0, 0 };
 
@@ -773,39 +822,13 @@ pg_insert_incidents (const struct dbt_row_incident *row, long long *id)
   values[2] = row->kind;
 
   /* Phase 9.2 audit: the incidents.run_id foreign key must not cross
-   * tenants.  The base constraint only checks existence, so the
-   * translator verifies ownership itself: the referenced run must
-   * belong to the current tenant (system tenant: the NULL-tenant
-   * system rows).  A cross-tenant run_id is rejected as invalid. */
-  if (pg.tenant_id != 0)
-    {
-      const char *chk[2] =
-        { run_id_buf, tenant_param (tenant_buf, sizeof tenant_buf) };
-      const int chk_len[2] = { 0, 0 };
-      PGresult *res;
-      enum dbt_storage_status out = DBT_ST_INVALID;
+   * tenants — same ownership check as run_instances (A1). */
+  {
+    enum dbt_storage_status own = run_owned_by_tenant (run_id_buf);
 
-      if (!ensure_connected ())
-        return DBT_ST_TRANSPORT;
-      res = PQexecPrepared (pg.conn, STMT_SEL_RUN_TENANT, 2, chk,
-                            chk_len, NULL, 0);
-      if (res != NULL && PQresultStatus (res) == PGRES_TUPLES_OK)
-        {
-          if (PQntuples (res) == 1)
-            out = DBT_ST_OK;        /* run owned by this tenant */
-          else
-            out = DBT_ST_INVALID;   /* no such run for this tenant */
-        }
-      else
-        {
-          note_pg_error ();
-          out = DBT_ST_TRANSPORT;
-        }
-      if (res != NULL)
-        PQclear (res);
-      if (out != DBT_ST_OK)
-        return out;
-    }
+    if (own != DBT_ST_OK)
+      return own;
+  }
 
   return exec_prepared_id (STMT_INS_INCIDENTS, values, lengths, 3, id);
 }
@@ -935,7 +958,7 @@ append_json_string (char *out, size_t cap, size_t len, const char *s,
 
 enum dbt_storage_status
 pg_select (enum dbt_table table, const char *where_col,
-           const char *where_val, bool where_is_num, long limit,
+           const char *where_val, long limit,
            bool order_desc, char *out, size_t cap, long *count)
 {
   static const char *const tbl_name[] =
@@ -998,6 +1021,18 @@ pg_select (enum dbt_table table, const char *where_col,
                  || table == DBT_TABLE_FEEDBACK || table == DBT_TABLE_MODELS
                  || table == DBT_TABLE_CURATED);
 
+  /* Phase 9.2 audit (A2): incidents and ingest_jobs carry no
+   * tenant_id column, so for a non-system tenant they would leak
+   * cross-tenant run ids.  An incidents select is restricted to the
+   * rows whose run_id belongs to the tenant (join on runs); an
+   * ingest_jobs select is rejected for tenants outright — the table
+   * is node-global and cannot be scoped.  The system tenant (the
+   * operator) keeps the unpredicated view. */
+  bool join_runs = (table == DBT_TABLE_INCIDENTS && pg.tenant_id != 0);
+
+  if (table == DBT_TABLE_INGEST_JOBS && pg.tenant_id != 0)
+    return DBT_ST_INVALID;
+
   /* Build the SELECT list from the whitelist. */
   {
     size_t off = 0;
@@ -1022,6 +1057,11 @@ pg_select (enum dbt_table table, const char *where_col,
       off += (size_t) snprintf (sql + off, sizeof sql - off,
                                 "%s tenant_id IS NOT DISTINCT FROM $%d",
                                 have_where ? " AND" : " WHERE", ++p);
+    else if (join_runs)
+      off += (size_t) snprintf (sql + off, sizeof sql - off,
+                                "%s run_id IN (SELECT id FROM runs"
+                                " WHERE tenant_id IS NOT DISTINCT FROM $%d)",
+                                have_where ? " AND" : " WHERE", ++p);
     snprintf (sql + off, sizeof sql - off, " ORDER BY id %sLIMIT $%d",
               order_desc ? "DESC " : "", ++p);
   }
@@ -1029,10 +1069,9 @@ pg_select (enum dbt_table table, const char *where_col,
   snprintf (limit_buf, sizeof limit_buf, "%ld", limit);
   if (where_col != NULL)
     params[nparams++] = where_val;
-  if (scoped)
+  if (scoped || join_runs)
     params[nparams++] = tenant_param (tenant_buf, sizeof tenant_buf);
   params[nparams++] = limit_buf;
-  (void) where_is_num;   /* the column type is implied by the whitelist */
 
   if (!ensure_connected ())
     return DBT_ST_TRANSPORT;
@@ -1207,7 +1246,7 @@ pg_insert_model (const struct dbt_row_model *row, long long *id)
   const int lengths[4] = { 0, 0, 0, 0 };
 
   /* Phase 9.2: quota check */
-  if (!quota_allows ("models"))
+  if (!quota_allows ("models", 0))
     return DBT_ST_INVALID;
 
   snprintf (vbuf, sizeof vbuf, "%ld", row->version);
@@ -1252,7 +1291,7 @@ pg_insert_curated (const struct dbt_row_curated *row, long long *id)
   /* Phase 9.2 audit: curate is quota-capped like every other write —
    * the tenant's curated_datasets manifests are bounded by
    * max_curated (NULL = unlimited). */
-  if (!quota_allows ("curated_datasets"))
+  if (!quota_allows ("curated_datasets", 0))
     return DBT_ST_INVALID;
 
   values[0] = row->params;

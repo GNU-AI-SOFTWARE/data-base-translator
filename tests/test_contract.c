@@ -260,6 +260,14 @@ test_invalid_tables (void)
   CHECK (req.invalid == DBT_INVALID_KEY);
   CHECK_STR (req.invalid_detail, "oops");
 
+  /* records_added must be a pure integer (A9): 1.5 is refused,
+   * not truncated to 1. */
+  parse ("{\"table\": \"ingest_jobs\", \"row\": {\"source_url\": \"u\","
+         " \"status\": \"ok\", \"records_added\": 1.5}}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_TYPE);
+  CHECK_STR (req.invalid_detail, "records_added");
+
   parse ("{\"select\": \"ingest_jobs\", \"where\": {\"source_url\":"
          " \"hf://x\"}}");
   CHECK (req.kind == DBT_REQ_SELECT);
@@ -294,7 +302,6 @@ test_select (void)
   CHECK (req.table == DBT_TABLE_RUN_INSTANCES);
   CHECK_STR (req.sel_where_col, "run_id");
   CHECK_STR (req.sel_where_val, "17");
-  CHECK (req.sel_where_is_num == true);
   CHECK (req.sel_has_limit == true);
   CHECK (req.sel_limit == 64);
 
@@ -303,7 +310,6 @@ test_select (void)
   CHECK (req.kind == DBT_REQ_SELECT);
   CHECK_STR (req.sel_where_col, "checksum");
   CHECK_STR (req.sel_where_val, "abcdef");
-  CHECK (req.sel_where_is_num == false);
 
   /* Column outside the whitelist of the table. */
   parse ("{\"select\": \"runs\", \"where\": {\"descriptor\": {}}}");
@@ -342,6 +348,22 @@ test_select (void)
   parse ("{\"select\": \"runs\", \"order\": \"1; DROP TABLE runs\"}");
   CHECK (req.kind == DBT_REQ_INVALID);
   CHECK (req.invalid == DBT_INVALID_VALUE);
+
+  /* A numeric where value beyond the int8 range is refused in the
+   * parser as a value, never sent to the server (A4). */
+  parse ("{\"select\": \"runs\", \"where\": {\"id\": 99999999999999999999}}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_VALUE);
+  CHECK_STR (req.invalid_detail, "id");
+  parse ("{\"select\": \"run_instances\", \"where\": {\"run_id\": -99999999999999999999}}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_VALUE);
+  CHECK_STR (req.invalid_detail, "run_id");
+  /* Non-integer on a numeric column stays a type error. */
+  parse ("{\"select\": \"runs\", \"where\": {\"id\": 1.5}}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_TYPE);
+  CHECK_STR (req.invalid_detail, "id");
 }
 
 static void
@@ -437,9 +459,9 @@ test_responses (void)
                                "checksum") > 0);
   CHECK_STR (buf, "{\"invalid\": \"checksum\"}");
 
-  CHECK (dbt_response_invalid (buf, sizeof buf, DBT_INVALID_SELECT,
+  CHECK (dbt_response_invalid (buf, sizeof buf, DBT_INVALID_TOOLONG,
                                NULL) > 0);
-  CHECK_STR (buf, "{\"invalid\": \"select\"}");
+  CHECK_STR (buf, "{\"invalid\": \"toolong\"}");
 
   CHECK (dbt_response_empty (buf, sizeof buf) > 0);
   CHECK_STR (buf, "{\"empty\": true}");
@@ -537,6 +559,34 @@ test_curate (void)
   CHECK (req.kind == DBT_REQ_SELECT);
   parse ("{\"table\": \"curated_datasets\", \"row\": {}}");
   CHECK (req.kind == DBT_REQ_INVALID);
+
+  /* A12: curate refuses the select keys — they are not curation
+   * parameters. */
+  parse ("{\"command\": \"curate\", \"limit\": 8}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_KEY);
+  CHECK_STR (req.invalid_detail, "limit");
+  parse ("{\"command\": \"curate\", \"where\": {\"id\": 1}}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_KEY);
+  CHECK_STR (req.invalid_detail, "where");
+  parse ("{\"command\": \"curate\", \"order\": \"id DESC\"}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_KEY);
+  CHECK_STR (req.invalid_detail, "order");
+
+  /* A10: non-finite doubles are refused as values, never stored. */
+  parse ("{\"table\": \"aggregator_state\", \"row\": {\"topology\": \"t\","
+         " \"weight\": 1e999, \"version\": 1}}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_VALUE);
+  CHECK_STR (req.invalid_detail, "weight");
+  parse ("{\"table\": \"run_instances\", \"row\": {\"run_id\": 1,"
+         " \"topology\": \"t\", \"input\": {}, \"status\": \"ok\","
+         " \"score\": 1e999}}");
+  CHECK (req.kind == DBT_REQ_INVALID);
+  CHECK (req.invalid == DBT_INVALID_VALUE);
+  CHECK_STR (req.invalid_detail, "score");
 }
 
 int

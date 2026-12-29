@@ -28,9 +28,12 @@
 #define DBT_MAX_LINE     (256u * 1024u)     /* bytes per instruction */
 #define DBT_MAX_FIELDS   16                 /* fields per "row" object */
 #define DBT_MAX_KEY      31                 /* bytes per key, NUL excl. */
-/* Scratch arena: decoded strings and raw JSON spans never exceed the
- * line itself plus one NUL per span, with a wide margin. */
-#define DBT_SCRATCH      (DBT_MAX_LINE + 4096u)
+/* Scratch arena: a decoded string never exceeds its encoded span, but
+ * an F_RAW value walks the span TWICE in the arena (once as the
+ * skip_value scratchpad when it contains strings, once as the
+ * verbatim copy_raw) — so the arena is sized at twice the line plus
+ * a wide margin (phase 9.2 audit A8). */
+#define DBT_SCRATCH      (2u * DBT_MAX_LINE + 8192u)
 #define DBT_MAX_RESPONSE (256u * 1024u)      /* select rows ride here */
 
 /* --- Instruction kinds ---------------------------------------------- */
@@ -71,7 +74,6 @@ enum dbt_invalid
     DBT_INVALID_TYPE,      /* field present with the wrong JSON type */
     DBT_INVALID_KEY,       /* unknown key, at top level or in the row */
     DBT_INVALID_CHECKSUM,  /* not 64 lowercase hexadecimal characters */
-    DBT_INVALID_SELECT,    /* retired: select is served since A3 */
     DBT_INVALID_TOOLONG,   /* instruction line exceeds DBT_MAX_LINE */
     DBT_INVALID_VALUE,     /* field present, value out of range */
   };
@@ -184,7 +186,6 @@ struct dbt_request
      * always one of the whitelisted names of the table. */
     const char      *sel_where_col;
     const char      *sel_where_val;
-    bool             sel_where_is_num;
     bool             sel_has_limit;
     long             sel_limit;
     bool             sel_order_desc;   /* "order": "id DESC" (A3 ext.) */

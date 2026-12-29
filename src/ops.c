@@ -305,6 +305,33 @@ ops_do_curate (const struct dbt_request *req)
   return 0;
 }
 
+/* Dispatch one insert to the storage layer. */
+static enum dbt_storage_status
+dispatch_insert (const struct dbt_request *req, long long *id)
+{
+  switch (req->table)
+    {
+    case DBT_TABLE_RUNS:
+      return dbt_insert_runs (&req->row.runs, id);
+    case DBT_TABLE_RUN_INSTANCES:
+      return dbt_insert_run_instances (&req->row.instances, id);
+    case DBT_TABLE_TRAINING_DATA:
+      return dbt_insert_training_data (&req->row.training, id);
+    case DBT_TABLE_INCIDENTS:
+      return dbt_insert_incidents (&req->row.incidents, id);
+    case DBT_TABLE_INGEST_JOBS:
+      return dbt_insert_ingest_jobs (&req->row.ingest, id);
+    case DBT_TABLE_AGGREGATOR_STATE:
+      return dbt_insert_aggregator_state (&req->row.aggregator, id);
+    case DBT_TABLE_FEEDBACK:
+      return dbt_insert_feedback (&req->row.feedback, id);
+    case DBT_TABLE_MODELS:
+      return dbt_insert_model (&req->row.model, id);
+    default:
+      return DBT_ST_INVALID;   /* unreachable by the parser */
+    }
+}
+
 int
 ops_process_line (const char *line, size_t len)
 {
@@ -344,9 +371,18 @@ ops_process_line (const char *line, size_t len)
         long count = 0;
         enum dbt_storage_status st =
           dbt_select (req.table, req.sel_where_col, req.sel_where_val,
-                      req.sel_where_is_num, req.sel_limit,
-                      req.sel_order_desc,
+                      req.sel_limit, req.sel_order_desc,
                       ops_rows, sizeof ops_rows, &count);
+
+        /* Phase 9.2 audit (A5): the first instruction after a lost
+         * connection must still get its response line — reconnect
+         * (the storage layer re-prepares on the new connection) and
+         * retry the read once before reporting a transport error. */
+        if (st == DBT_ST_TRANSPORT)
+          st = dbt_select (req.table, req.sel_where_col,
+                           req.sel_where_val, req.sel_limit,
+                           req.sel_order_desc,
+                           ops_rows, sizeof ops_rows, &count);
 
         if (st == DBT_ST_OK || st == DBT_ST_EMPTY)
           set_response (dbt_response_select (
@@ -393,36 +429,12 @@ ops_process_line (const char *line, size_t len)
       break;
     }
 
-  switch (req.table)
-    {
-    case DBT_TABLE_RUNS:
-      st = dbt_insert_runs (&req.row.runs, &id);
-      break;
-    case DBT_TABLE_RUN_INSTANCES:
-      st = dbt_insert_run_instances (&req.row.instances, &id);
-      break;
-    case DBT_TABLE_TRAINING_DATA:
-      st = dbt_insert_training_data (&req.row.training, &id);
-      break;
-    case DBT_TABLE_INCIDENTS:
-      st = dbt_insert_incidents (&req.row.incidents, &id);
-      break;
-    case DBT_TABLE_INGEST_JOBS:
-      st = dbt_insert_ingest_jobs (&req.row.ingest, &id);
-      break;
-    case DBT_TABLE_AGGREGATOR_STATE:
-      st = dbt_insert_aggregator_state (&req.row.aggregator, &id);
-      break;
-    case DBT_TABLE_FEEDBACK:
-      st = dbt_insert_feedback (&req.row.feedback, &id);
-      break;
-    case DBT_TABLE_MODELS:
-      st = dbt_insert_model (&req.row.model, &id);
-      break;
-    default:
-      st = DBT_ST_INVALID;               /* unreachable by the parser */
-      break;
-    }
+  st = dispatch_insert (&req, &id);
+  /* Phase 9.2 audit (A5): same reconnect-and-retry-once for writes —
+   * the instruction that lands on a dead connection is retried on
+   * the fresh one, so the caller always gets its response line. */
+  if (st == DBT_ST_TRANSPORT)
+    st = dispatch_insert (&req, &id);
 
   switch (st)
     {

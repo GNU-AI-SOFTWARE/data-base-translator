@@ -86,11 +86,12 @@ enum dbt_storage_status dbt_scan_training (dbt_scan_cb cb, void *ctx);
 /* Read half (phase A3): one whitelisted table, one optional
  * single-column equality filter, one row cap.  The rows are rendered
  * as a JSON array BODY (no surrounding brackets) into OUT; *COUNT
- * receives the row count.  Returns DBT_ST_EMPTY when no row matches. */
+ * receives the row count.  Returns DBT_ST_EMPTY when no row matches.
+ * (The numeric nature of the where value is a parser fact, carried in
+ * the request; the storage layer needs no separate flag.) */
 enum dbt_storage_status dbt_select (enum dbt_table table,
                                     const char *where_col,
                                     const char *where_val,
-                                    bool where_is_num,
                                     long limit, bool order_desc,
                                     char *out, size_t cap,
                                     long *count);
@@ -120,8 +121,5 @@ const char *dbt_schema_ddl (void);
  * (no isolation, no quotas). */
 void dbt_storage_set_tenant (long uid);
 long dbt_storage_tenant_id (void);
-/* Check the quota of the current tenant for a table before insert.
- * Returns DBT_ST_INVALID when the quota is exceeded. */
-enum dbt_storage_status dbt_check_quota (const char *table_name);
 
 #endif /* DBT_STORAGE_H */

@@ -38,6 +38,8 @@
 #include "spec_data.h"
 #include "scheme.h"
 
+#include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,7 +60,6 @@ dbt_invalid_reason (enum dbt_invalid reason)
     case DBT_INVALID_TYPE:    return "type";
     case DBT_INVALID_KEY:      return "key";
     case DBT_INVALID_CHECKSUM: return "checksum";
-    case DBT_INVALID_SELECT:  return "select";
     case DBT_INVALID_TOOLONG: return "toolong";
     case DBT_INVALID_VALUE:   return "value";
     }
@@ -493,12 +494,23 @@ span_is_integer (const char *s)
   return true;
 }
 
+/* Range-checked integer conversion: a digits-only span beyond the
+ * int8 range (e.g. 99999999999999999999) is refused, not silently
+ * saturated by strtoll — the server columns are int8, and a
+ * saturated value would be a lie (phase 9.2 audit A4). */
 static bool
 span_to_integer (const char *s, long long *out)
 {
+  char *end;
+  long long v;
+
   if (!span_is_integer (s))
     return false;
-  *out = strtoll (s, NULL, 10);
+  errno = 0;
+  v = strtoll (s, &end, 10);
+  if (errno == ERANGE || *end != '\0')
+    return false;
+  *out = v;
   return true;
 }
 
@@ -587,8 +599,7 @@ parse_row_fields (struct scanner *sc, struct dbt_request *req,
       if (keylen > DBT_MAX_KEY)
         {
           req->invalid = DBT_INVALID_KEY;
-          memcpy (req->invalid_detail, key, DBT_MAX_KEY);
-          req->invalid_detail[DBT_MAX_KEY] = '\0';
+          set_detail (req, key);
           return -1;
         }
       memcpy (f->key, key, keylen);
@@ -684,6 +695,30 @@ find (const struct field *fields, int nfields, const char *key)
   return NULL;
 }
 
+/* Refuse any row key outside the frozen whitelist KNOWN (NULL
+ * terminated): the contract is frozen, a typo must never silently
+ * drop a field (PLAN.md section 3.3). */
+static int
+reject_unknown (const struct field *fields, int nfields,
+                struct dbt_request *req, const char *const *known)
+{
+  for (int i = 0; i < nfields; i++)
+    {
+      bool ok = false;
+
+      for (int j = 0; known[j] != NULL && !ok; j++)
+        if (strcmp (fields[i].key, known[j]) == 0)
+          ok = true;
+      if (!ok)
+        {
+          req->invalid = DBT_INVALID_KEY;
+          set_detail (req, fields[i].key);
+          return -1;
+        }
+    }
+  return 0;
+}
+
 /* Every binding failure sets the reason AND the offending key, so
  * the caller learns exactly what to fix in its next line. */
 
@@ -699,13 +734,13 @@ bind_incidents (const struct field *fields, int nfields,
   if (rid == NULL || rid->type != F_NUM)
     {
       req->invalid = rid == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "run_id");
+      set_detail (req, "run_id");
       return -1;
     }
   if (!span_to_integer (rid->num, &r->run_id))
     {
       req->invalid = DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "run_id");
+      set_detail (req, "run_id");
       return -1;
     }
   if (iid != NULL && iid->type == F_NUM)
@@ -714,7 +749,7 @@ bind_incidents (const struct field *fields, int nfields,
       if (!span_to_integer (iid->num, &r->instance_id))
         {
           req->invalid = DBT_INVALID_TYPE;
-          strcpy (req->invalid_detail, "instance_id");
+          set_detail (req, "instance_id");
           return -1;
         }
     }
@@ -726,7 +761,7 @@ bind_incidents (const struct field *fields, int nfields,
   if (k == NULL || k->type != F_STR)
     {
       req->invalid = k == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "kind");
+      set_detail (req, "kind");
       return -1;
     }
   r->kind = k->str;
@@ -746,52 +781,52 @@ bind_ingest (const struct field *fields, int nfields,
   if (u == NULL || u->type != F_STR)
     {
       req->invalid = u == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "source_url");
+      set_detail (req, "source_url");
       return -1;
     }
   r->source_url = u->str;
   if (s == NULL || s->type != F_STR)
     {
       req->invalid = s == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "status");
+      set_detail (req, "status");
       return -1;
     }
   if (strcmp (s->str, "ok") != 0 && strcmp (s->str, "skipped") != 0
       && strcmp (s->str, "duplicate") != 0 && strcmp (s->str, "error") != 0)
     {
       req->invalid = DBT_INVALID_VALUE;
-      strcpy (req->invalid_detail, "status");
+      set_detail (req, "status");
       return -1;
     }
   r->status = s->str;
   if (n == NULL || n->type != F_NUM)
     {
       req->invalid = n == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "records_added");
+      set_detail (req, "records_added");
       return -1;
     }
-  r->records_added = strtol (n->num, NULL, 10);
-  if (r->records_added < 0)
-    {
-      req->invalid = DBT_INVALID_VALUE;
-      strcpy (req->invalid_detail, "records_added");
-      return -1;
-    }
+  /* Phase 9.2 audit (A9): a pure integer is required — strtol alone
+   * would silently truncate "1.5" to 1. */
+  {
+    long long v;
+
+    if (!span_to_integer (n->num, &v) || v < 0 || v > 2147483647LL)
+      {
+        req->invalid = span_is_integer (n->num) ? DBT_INVALID_VALUE
+                                                  : DBT_INVALID_TYPE;
+        set_detail (req, "records_added");
+        return -1;
+      }
+    r->records_added = (long) v;
+  }
 
   /* Unknown keys are refused, as for every frozen table. */
-  for (int i = 0; i < nfields; i++)
-    {
-      const char *k = fields[i].key;
+  {
+    static const char *const known[] =
+      { "source_url", "status", "records_added", NULL };
 
-      if (strcmp (k, "source_url") != 0 && strcmp (k, "status") != 0
-          && strcmp (k, "records_added") != 0)
-        {
-          req->invalid = DBT_INVALID_KEY;
-          set_detail (req, k);
-          return -1;
-        }
-    }
-  return 0;
+    return reject_unknown (fields, nfields, req, known);
+  }
 }
 
 /* aggregator_state (phase A4): learned aggregation weights. */
@@ -807,21 +842,29 @@ bind_aggregator (const struct field *fields, int nfields,
   if (t == NULL || t->type != F_STR)
     {
       req->invalid = t == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "topology");
+      set_detail (req, "topology");
       return -1;
     }
   r->topology = t->str;
   if (w == NULL || w->type != F_NUM)
     {
       req->invalid = w == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "weight");
+      set_detail (req, "weight");
       return -1;
     }
   r->weight = strtod (w->num, NULL);
+  /* Phase 9.2 audit (A10): a non-finite double (1e999 -> inf, or a
+   * NaN literal) is refused as a value, never stored. */
+  if (!isfinite (r->weight))
+    {
+      req->invalid = DBT_INVALID_VALUE;
+      set_detail (req, "weight");
+      return -1;
+    }
   if (v == NULL || v->type != F_NUM)
     {
       req->invalid = v == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "version");
+      set_detail (req, "version");
       return -1;
     }
   long long ver;
@@ -829,23 +872,16 @@ bind_aggregator (const struct field *fields, int nfields,
   if (!span_to_integer (v->num, &ver) || ver < 1 || ver > 1000000000LL)
     {
       req->invalid = DBT_INVALID_VALUE;
-      strcpy (req->invalid_detail, "version");
+      set_detail (req, "version");
       return -1;
     }
   r->version = (int) ver;
-  for (int i = 0; i < nfields; i++)
-    {
-      const char *k = fields[i].key;
+  {
+    static const char *const known[] =
+      { "topology", "weight", "version", NULL };
 
-      if (strcmp (k, "topology") != 0 && strcmp (k, "weight") != 0
-          && strcmp (k, "version") != 0)
-        {
-          req->invalid = DBT_INVALID_KEY;
-          set_detail (req, k);
-          return -1;
-        }
-    }
-  return 0;
+    return reject_unknown (fields, nfields, req, known);
+  }
 }
 
 /* feedback (phase B4): one user rating on an answer. */
@@ -862,45 +898,38 @@ bind_feedback (const struct field *fields, int nfields,
   if (p == NULL || p->type != F_STR)
     {
       req->invalid = p == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "prompt");
+      set_detail (req, "prompt");
       return -1;
     }
   row->prompt = p->str;
   if (r == NULL || r->type != F_STR)
     {
       req->invalid = r == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "response");
+      set_detail (req, "response");
       return -1;
     }
   row->response = r->str;
   if (g == NULL || g->type != F_STR)
     {
       req->invalid = g == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "rating");
+      set_detail (req, "rating");
       return -1;
     }
   if (strcmp (g->str, "good") != 0 && strcmp (g->str, "bad") != 0)
     {
       req->invalid = DBT_INVALID_VALUE;
-      strcpy (req->invalid_detail, "rating");
+      set_detail (req, "rating");
       return -1;
     }
   row->rating = g->str;
   row->source_url = (u != NULL && u->type == F_STR) ? u->str : NULL;
 
-  for (int i = 0; i < nfields; i++)
-    {
-      const char *k = fields[i].key;
+  {
+    static const char *const known[] =
+      { "prompt", "response", "rating", "source_url", NULL };
 
-      if (strcmp (k, "prompt") != 0 && strcmp (k, "response") != 0
-          && strcmp (k, "rating") != 0 && strcmp (k, "source_url") != 0)
-        {
-          req->invalid = DBT_INVALID_KEY;
-          set_detail (req, k);
-          return -1;
-        }
-    }
-  return 0;
+    return reject_unknown (fields, nfields, req, known);
+  }
 }
 
 /* models (phase B4): one versioned serialized .nn model. */
@@ -916,14 +945,14 @@ bind_model (const struct field *fields, int nfields,
   if (n == NULL || n->type != F_STR)
     {
       req->invalid = n == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "name");
+      set_detail (req, "name");
       return -1;
     }
   r->name = n->str;
   if (v == NULL || v->type != F_NUM)
     {
       req->invalid = v == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "version");
+      set_detail (req, "version");
       return -1;
     }
   long long ver;
@@ -931,31 +960,24 @@ bind_model (const struct field *fields, int nfields,
   if (!span_to_integer (v->num, &ver) || ver < 1 || ver > 1000000000LL)
     {
       req->invalid = DBT_INVALID_VALUE;
-      strcpy (req->invalid_detail, "version");
+      set_detail (req, "version");
       return -1;
     }
   r->version = (int) ver;
   if (p == NULL || p->type != F_STR)
     {
       req->invalid = p == NULL ? DBT_INVALID_FIELD : DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "payload");
+      set_detail (req, "payload");
       return -1;
     }
   r->payload = p->str;
 
-  for (int i = 0; i < nfields; i++)
-    {
-      const char *k = fields[i].key;
+  {
+    static const char *const known[] =
+      { "name", "version", "payload", NULL };
 
-      if (strcmp (k, "name") != 0 && strcmp (k, "version") != 0
-          && strcmp (k, "payload") != 0)
-        {
-          req->invalid = DBT_INVALID_KEY;
-          set_detail (req, k);
-          return -1;
-        }
-    }
-  return 0;
+    return reject_unknown (fields, nfields, req, known);
+  }
 }
 
 static int
@@ -969,25 +991,25 @@ bind_runs (const struct field *fields, int nfields,
   if (d == NULL)
     {
       req->invalid = DBT_INVALID_FIELD;
-      strcpy (req->invalid_detail, "descriptor");
+      set_detail (req, "descriptor");
       return -1;
     }
   if (d->type != F_RAW || d->raw[0] != '{')
     {
       req->invalid = DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "descriptor");
+      set_detail (req, "descriptor");
       return -1;
     }
   if (a == NULL)
     {
       req->invalid = DBT_INVALID_FIELD;
-      strcpy (req->invalid_detail, "aggregate_strategy");
+      set_detail (req, "aggregate_strategy");
       return -1;
     }
   if (a->type != F_STR)
     {
       req->invalid = DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "aggregate_strategy");
+      set_detail (req, "aggregate_strategy");
       return -1;
     }
   if (fo != NULL)
@@ -997,26 +1019,21 @@ bind_runs (const struct field *fields, int nfields,
       else if (fo->type != F_RAW)
         {
           req->invalid = DBT_INVALID_TYPE;
-          strcpy (req->invalid_detail, "final_output");
+          set_detail (req, "final_output");
           return -1;
         }
     }
 
   /* Unknown keys are refused: the contract is frozen, a typo must
    * never silently drop a field (PLAN.md section 3.3). */
-  for (int i = 0; i < nfields; i++)
-    {
-      const char *k = fields[i].key;
+  {
+    static const char *const known[] =
+      { "descriptor", "aggregate_strategy", "final_output", NULL };
+    int rc = reject_unknown (fields, nfields, req, known);
 
-      if (strcmp (k, "descriptor") != 0
-          && strcmp (k, "aggregate_strategy") != 0
-          && strcmp (k, "final_output") != 0)
-        {
-          req->invalid = DBT_INVALID_KEY;
-          set_detail (req, k);
-          return -1;
-        }
-    }
+    if (rc < 0)
+      return -1;
+  }
 
   req->row.runs.descriptor = d->raw;
   req->row.runs.aggregate_strategy = a->str;
@@ -1039,53 +1056,53 @@ bind_instances (const struct field *fields, int nfields,
   if (rid == NULL)
     {
       req->invalid = DBT_INVALID_FIELD;
-      strcpy (req->invalid_detail, "run_id");
+      set_detail (req, "run_id");
       return -1;
     }
   if (rid->type != F_NUM
       || !span_to_integer (rid->num, &req->row.instances.run_id))
     {
       req->invalid = DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "run_id");
+      set_detail (req, "run_id");
       return -1;
     }
 
   if (top == NULL)
     {
       req->invalid = DBT_INVALID_FIELD;
-      strcpy (req->invalid_detail, "topology");
+      set_detail (req, "topology");
       return -1;
     }
   if (top->type != F_STR)
     {
       req->invalid = DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "topology");
+      set_detail (req, "topology");
       return -1;
     }
 
   if (in == NULL)
     {
       req->invalid = DBT_INVALID_FIELD;
-      strcpy (req->invalid_detail, "input");
+      set_detail (req, "input");
       return -1;
     }
   if (in->type != F_RAW)
     {
       req->invalid = DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "input");
+      set_detail (req, "input");
       return -1;
     }
 
   if (st == NULL)
     {
       req->invalid = DBT_INVALID_FIELD;
-      strcpy (req->invalid_detail, "status");
+      set_detail (req, "status");
       return -1;
     }
   if (st->type != F_STR)
     {
       req->invalid = DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "status");
+      set_detail (req, "status");
       return -1;
     }
 
@@ -1100,7 +1117,7 @@ bind_instances (const struct field *fields, int nfields,
       else
         {
           req->invalid = DBT_INVALID_TYPE;
-          strcpy (req->invalid_detail, "seed");
+          set_detail (req, "seed");
           return -1;
         }
     }
@@ -1111,7 +1128,7 @@ bind_instances (const struct field *fields, int nfields,
       else if (out->type != F_RAW)
         {
           req->invalid = DBT_INVALID_TYPE;
-          strcpy (req->invalid_detail, "output");
+          set_detail (req, "output");
           return -1;
         }
     }
@@ -1121,31 +1138,35 @@ bind_instances (const struct field *fields, int nfields,
         score = NULL;
       else if (score->type == F_NUM)
         {
-          req->row.instances.score = strtod (score->num, NULL);
+          double sv = strtod (score->num, NULL);
+
+          /* Phase 9.2 audit (A10): non-finite doubles are refused. */
+          if (!isfinite (sv))
+            {
+              req->invalid = DBT_INVALID_VALUE;
+              set_detail (req, "score");
+              return -1;
+            }
+          req->row.instances.score = sv;
           req->row.instances.has_score = true;
         }
       else
         {
           req->invalid = DBT_INVALID_TYPE;
-          strcpy (req->invalid_detail, "score");
+          set_detail (req, "score");
           return -1;
         }
     }
 
-  for (int i = 0; i < nfields; i++)
-    {
-      const char *k = fields[i].key;
+  {
+    static const char *const known[] =
+      { "run_id", "topology", "input", "output", "seed", "score",
+        "status", NULL };
+    int rc = reject_unknown (fields, nfields, req, known);
 
-      if (strcmp (k, "run_id") != 0 && strcmp (k, "topology") != 0
-          && strcmp (k, "input") != 0 && strcmp (k, "output") != 0
-          && strcmp (k, "seed") != 0 && strcmp (k, "score") != 0
-          && strcmp (k, "status") != 0)
-        {
-          req->invalid = DBT_INVALID_KEY;
-          set_detail (req, k);
-          return -1;
-        }
-    }
+    if (rc < 0)
+      return -1;
+  }
 
   req->row.instances.topology = top->str;
   req->row.instances.input = in->raw;
@@ -1166,37 +1187,37 @@ bind_training (const struct field *fields, int nfields,
   if (url == NULL)
     {
       req->invalid = DBT_INVALID_FIELD;
-      strcpy (req->invalid_detail, "source_url");
+      set_detail (req, "source_url");
       return -1;
     }
   if (url->type != F_STR)
     {
       req->invalid = DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "source_url");
+      set_detail (req, "source_url");
       return -1;
     }
   if (ct == NULL)
     {
       req->invalid = DBT_INVALID_FIELD;
-      strcpy (req->invalid_detail, "content");
+      set_detail (req, "content");
       return -1;
     }
   if (ct->type != F_STR)
     {
       req->invalid = DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "content");
+      set_detail (req, "content");
       return -1;
     }
   if (cs == NULL)
     {
       req->invalid = DBT_INVALID_FIELD;
-      strcpy (req->invalid_detail, "checksum");
+      set_detail (req, "checksum");
       return -1;
     }
   if (cs->type != F_STR)
     {
       req->invalid = DBT_INVALID_TYPE;
-      strcpy (req->invalid_detail, "checksum");
+      set_detail (req, "checksum");
       return -1;
     }
   /* The translator stays ignorant of the contents but verifies the
@@ -1204,7 +1225,7 @@ bind_training (const struct field *fields, int nfields,
   if (!span_is_checksum (cs->str))
     {
       req->invalid = DBT_INVALID_CHECKSUM;
-      strcpy (req->invalid_detail, "checksum");
+      set_detail (req, "checksum");
       return -1;
     }
   if (hs != NULL)
@@ -1219,24 +1240,19 @@ bind_training (const struct field *fields, int nfields,
       else
         {
           req->invalid = DBT_INVALID_TYPE;
-          strcpy (req->invalid_detail, "http_status");
+          set_detail (req, "http_status");
           return -1;
         }
     }
 
-  for (int i = 0; i < nfields; i++)
-    {
-      const char *k = fields[i].key;
+  {
+    static const char *const known[] =
+      { "source_url", "content", "checksum", "http_status", NULL };
+    int rc = reject_unknown (fields, nfields, req, known);
 
-      if (strcmp (k, "source_url") != 0 && strcmp (k, "content") != 0
-          && strcmp (k, "checksum") != 0
-          && strcmp (k, "http_status") != 0)
-        {
-          req->invalid = DBT_INVALID_KEY;
-          set_detail (req, k);
-          return -1;
-        }
-    }
+    if (rc < 0)
+      return -1;
+  }
 
   req->row.training.source_url = url->str;
   req->row.training.content = ct->str;
@@ -1315,8 +1331,7 @@ dbt_parse (const char *line, size_t len,
       if (keylen > DBT_MAX_KEY)
         {
           req->invalid = DBT_INVALID_KEY;
-          memcpy (req->invalid_detail, key, DBT_MAX_KEY);
-          req->invalid_detail[DBT_MAX_KEY] = '\0';
+          set_detail (req, key);
           return;
         }
 
@@ -1357,7 +1372,7 @@ dbt_parse (const char *line, size_t len,
               || !(e0 - s0 == 4 && memcmp (sc.s + s0, "true", 4) == 0))
             {
               req->invalid = DBT_INVALID_TYPE;
-              strcpy (req->invalid_detail, "status");
+              set_detail (req, "status");
               return;
             }
           have_status = true;
@@ -1391,7 +1406,7 @@ dbt_parse (const char *line, size_t len,
               && (l != 4 || memcmp (command, "spec", 4) != 0))
             {
               req->invalid = DBT_INVALID_VALUE;
-              strcpy (req->invalid_detail, "command");
+              set_detail (req, "command");
               return;
             }
           req->command = command;
@@ -1491,7 +1506,6 @@ dbt_parse (const char *line, size_t len,
                   return;
                 }
               req->sel_where_val = dec;
-              req->sel_where_is_num = false;
             }
           else
             {
@@ -1506,7 +1520,6 @@ dbt_parse (const char *line, size_t len,
                   req->invalid = DBT_INVALID_TOOLONG;
                   return;
                 }
-              req->sel_where_is_num = true;
             }
           skip_ws (&sc);
           if (next (&sc) != '}')
@@ -1517,8 +1530,7 @@ dbt_parse (const char *line, size_t len,
           if (cl > DBT_MAX_KEY)
             {
               req->invalid = DBT_INVALID_KEY;
-              memcpy (req->invalid_detail, col, DBT_MAX_KEY);
-              req->invalid_detail[DBT_MAX_KEY] = '\0';
+              set_detail (req, col);
               return;
             }
           /* col is the decoded key, already NUL-terminated in the
@@ -1540,7 +1552,7 @@ dbt_parse (const char *line, size_t len,
             if (v1 - v0 >= sizeof numbuf)
               {
                 req->invalid = DBT_INVALID_TYPE;
-                strcpy (req->invalid_detail, "limit");
+                set_detail (req, "limit");
                 return;
               }
             memcpy (numbuf, sc.s + v0, v1 - v0);
@@ -1548,7 +1560,7 @@ dbt_parse (const char *line, size_t len,
             if (!span_is_integer (numbuf))
               {
                 req->invalid = DBT_INVALID_TYPE;
-                strcpy (req->invalid_detail, "limit");
+                set_detail (req, "limit");
                 return;
               }
             {
@@ -1562,7 +1574,7 @@ dbt_parse (const char *line, size_t len,
                    * transport error (EIO, no answer line); refuse it
                    * here as a readable invalid value. */
                   req->invalid = DBT_INVALID_VALUE;
-                  strcpy (req->invalid_detail, "limit");
+                  set_detail (req, "limit");
                   return;
                 }
               req->sel_limit = lv > 1000000000LL ? 1000000000LL : (long) lv;
@@ -1588,7 +1600,7 @@ dbt_parse (const char *line, size_t len,
           else
             {
               req->invalid = DBT_INVALID_VALUE;
-              strcpy (req->invalid_detail, "order");
+              set_detail (req, "order");
               return;
             }
         }
@@ -1627,7 +1639,7 @@ dbt_parse (const char *line, size_t len,
       if (have_row || have_status || have_select || table_name != NULL)
         {
           req->invalid = DBT_INVALID_KEY;
-          strcpy (req->invalid_detail, "command");
+          set_detail (req, "command");
           return;
         }
       if (strcmp (command, "spec") == 0)
@@ -1636,7 +1648,7 @@ dbt_parse (const char *line, size_t len,
           if (!req->has_spec_name)
             {
               req->invalid = DBT_INVALID_FIELD;
-              strcpy (req->invalid_detail, "name");
+              set_detail (req, "name");
               return;
             }
           req->kind = DBT_REQ_SPEC;
@@ -1646,7 +1658,18 @@ dbt_parse (const char *line, size_t len,
         {
           /* "name" is only meaningful for the spec command. */
           req->invalid = DBT_INVALID_KEY;
-          strcpy (req->invalid_detail, "name");
+          set_detail (req, "name");
+          return;
+        }
+      /* Phase 9.2 audit (A12): curate takes only its curation
+       * parameters — the select keys (where/limit/order) are
+       * refused, they have no meaning for a command. */
+      if (req->sel_where_col != NULL || req->sel_has_limit
+          || req->sel_order_desc)
+        {
+          req->invalid = DBT_INVALID_KEY;
+          set_detail (req, req->sel_where_col != NULL ? "where"
+                     : req->sel_has_limit ? "limit" : "order");
           return;
         }
       if (!req->cur_has_min_len)
@@ -1674,7 +1697,7 @@ dbt_parse (const char *line, size_t len,
       if (table_name != NULL || have_row)
         {
           req->invalid = DBT_INVALID_KEY;
-          strcpy (req->invalid_detail, "status");
+          set_detail (req, "status");
           return;
         }
       req->kind = DBT_REQ_STATUS;
@@ -1708,7 +1731,7 @@ dbt_parse (const char *line, size_t len,
       if (have_row)
         {
           req->invalid = DBT_INVALID_KEY;
-          strcpy (req->invalid_detail, "row");
+          set_detail (req, "row");
           return;
         }
       if (strcmp (table_name, "runs") == 0)
@@ -1771,26 +1794,34 @@ dbt_parse (const char *line, size_t len,
           if (!ok)
             {
               req->invalid = DBT_INVALID_FIELD;
-              strncpy (req->invalid_detail, req->sel_where_col,
-                       DBT_MAX_KEY);
-              req->invalid_detail[DBT_MAX_KEY] = '\0';
+              set_detail (req, req->sel_where_col);
               return;
             }
           /* Numeric columns (id, run_id, version in the whitelists
            * above) reject a non-integer value HERE: the server would
            * fail the comparison with a type error, which the storage
            * layer reports as a transport failure (EIO, no answer
-           * line).  A readable invalid is answered instead. */
+           * line).  A readable invalid is answered instead.
+           * Phase 9.2 audit (A4): a digits-only value beyond the int8
+           * range is refused as a VALUE too — the server columns are
+           * int8, and passing the span on would fail at the server as
+           * numeric_out_of_range, i.e. as an unreadable transport. */
           if (strcmp (req->sel_where_col, "id") == 0
               || strcmp (req->sel_where_col, "run_id") == 0
               || strcmp (req->sel_where_col, "version") == 0)
             {
+              long long ignored;
+
               if (!span_is_integer (req->sel_where_val))
                 {
                   req->invalid = DBT_INVALID_TYPE;
-                  strncpy (req->invalid_detail, req->sel_where_col,
-                           DBT_MAX_KEY);
-                  req->invalid_detail[DBT_MAX_KEY] = '\0';
+                  set_detail (req, req->sel_where_col);
+                  return;
+                }
+              if (!span_to_integer (req->sel_where_val, &ignored))
+                {
+                  req->invalid = DBT_INVALID_VALUE;
+                  set_detail (req, req->sel_where_col);
                   return;
                 }
             }
@@ -1981,7 +2012,12 @@ dbt_response_select (char *buf, size_t cap,
   int n = snprintf (buf, cap, "{\"count\": %ld, \"rows\": [%s]}",
                     count, rows_json != NULL ? rows_json : "");
 
-  return n < 0 || (size_t) n >= cap ? 0 : (size_t) n;
+  /* Phase 9.2 audit (A3): a select answer that does not fit whole
+   * into the response slot must never come out as a zero-length
+   * (empty) line — it is the bounded error toolong instead. */
+  if (n < 0 || (size_t) n >= cap)
+    return dbt_response_invalid (buf, cap, DBT_INVALID_TOOLONG, NULL);
+  return (size_t) n;
 }
 
 size_t
