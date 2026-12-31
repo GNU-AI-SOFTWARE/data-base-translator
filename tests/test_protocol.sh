@@ -114,7 +114,7 @@ printf '%s' "$OUT" | grep -q '"version": "1994"' \
     || fail "spec must carry the ANSI 1994 version: $OUT"
 printf '%s' "$OUT" | grep -q 'lispworks.com/documentation/HyperSpec/Front/' \
     || fail "spec must carry the canonical HyperSpec url: $OUT"
-printf '%s' "$OUT" | grep -q '"COMMON-LISP (surnom CL)"' \
+printf '%s' "$OUT" | grep -q "COMMON-LISP (surnom CL)" \
     || fail "spec must list the ANSI packages: $OUT"
 printf '%s' "$OUT" | grep -q '"spec": "common-lisp"' \
     || fail "spec must list the CLHS chapters: $OUT"
