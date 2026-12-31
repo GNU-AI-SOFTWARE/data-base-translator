@@ -27,7 +27,15 @@ struct mini
     const char *s;
     size_t pos;
     size_t len;
+    int depth;          /* recursion guard of m_skip_value (see below) */
   };
+
+/* m_skip_value recurses on nested objects/arrays; the depth cap keeps
+ * the stack safe on every build (no tail-call guarantee at -O0), so a
+ * hostile content of deeply nested brackets is rejected as invalid
+ * instead of overflowing the stack.  No legitimate trainer content
+ * nests anywhere near this. */
+#define M_MAX_DEPTH 512
 
 static void m_ws (struct mini *m)
 {
@@ -108,51 +116,64 @@ static bool m_skip_value (struct mini *m)
   int c = m_peek (m);
   if (c == '"')
     return m_string (m, NULL, 0, NULL);
-  if (c == '{')
+  if (c == '{' || c == '[')
     {
-      m->pos++;
-      m_ws (m);
-      if (m_peek (m) == '}')
+      if (m->depth >= M_MAX_DEPTH)
+        return false;         /* nesting too deep: invalid content */
+      m->depth++;
+      bool ok;
+      if (c == '{')
         {
           m->pos++;
-          return true;
+          m_ws (m);
+          if (m_peek (m) == '}')
+            {
+              m->pos++;
+              ok = true;
+            }
+          else
+            for (;;)
+              {
+                m_ws (m);
+                if (!m_string (m, NULL, 0, NULL))
+                  { ok = false; break; }
+                m_ws (m);
+                if (m_next (m) != ':')
+                  { ok = false; break; }
+                if (!m_skip_value (m))
+                  { ok = false; break; }
+                m_ws (m);
+                int d = m_next (m);
+                if (d == ',')
+                  continue;
+                ok = d == '}';
+                break;
+              }
         }
-      for (;;)
-        {
-          m_ws (m);
-          if (!m_string (m, NULL, 0, NULL))
-            return false;
-          m_ws (m);
-          if (m_next (m) != ':')
-            return false;
-          if (!m_skip_value (m))
-            return false;
-          m_ws (m);
-          int d = m_next (m);
-          if (d == ',')
-            continue;
-          return d == '}';
-        }
-    }
-  if (c == '[')
-    {
-      m->pos++;
-      m_ws (m);
-      if (m_peek (m) == ']')
+      else
         {
           m->pos++;
-          return true;
-        }
-      for (;;)
-        {
-          if (!m_skip_value (m))
-            return false;
           m_ws (m);
-          int d = m_next (m);
-          if (d == ',')
-            continue;
-          return d == ']';
+          if (m_peek (m) == ']')
+            {
+              m->pos++;
+              ok = true;
+            }
+          else
+            for (;;)
+              {
+                if (!m_skip_value (m))
+                  { ok = false; break; }
+                m_ws (m);
+                int d = m_next (m);
+                if (d == ',')
+                  continue;
+                ok = d == ']';
+                break;
+              }
         }
+      m->depth--;
+      return ok;
     }
   /* number / true / false / null */
   while (m->pos < m->len
@@ -217,7 +238,7 @@ static bool m_num_array (struct mini *m, double **out, size_t *n_out)
 static bool parse_content (const char *content, double **in, size_t *n_in,
                            double **out, size_t *n_out)
 {
-  struct mini m = { content, 0, strlen (content) };
+  struct mini m = { content, 0, strlen (content), 0 };
 
   *in = *out = NULL;
   *n_in = *n_out = 0;
@@ -366,10 +387,14 @@ static bool hset_init (struct hset *h, size_t expect)
   return h->keys != NULL;
 }
 
-static bool hset_add (struct hset *h, const char key[65])
+/* Insert KEY into the set.  A full table leaves the key out (the
+ * load factor is kept below 1/2 by hset_init, so this cannot happen
+ * in practice); a key already present is left as it is. */
+static void
+hset_add (struct hset *h, const char key[65])
 {
   if (h->n * 2 >= h->cap)
-    return false;               /* full: treat as duplicate */
+    return;                     /* full: drop (cannot happen) */
   /* hash the hex string itself */
   unsigned long hh = 1469598103934665603UL;
 
@@ -380,12 +405,11 @@ static bool hset_add (struct hset *h, const char key[65])
   while (h->keys[slot][0] != '\0')
     {
       if (memcmp (h->keys[slot], key, 65) == 0)
-        return false;           /* already present */
+        return;                 /* already present */
       slot = (slot + 1) & (h->cap - 1);
     }
   memcpy (h->keys[slot], key, 65);
   h->n++;
-  return true;
 }
 
 static bool hset_has (struct hset *h, const char key[65])

@@ -217,12 +217,9 @@ s_value_impl (struct ssc *sc)
   if (c == '#' && sc->pos + 1 < sc->len)
     {
       char n = sc->s[sc->pos + 1];
-      if (n == '(')                              /* #(...) : vector -> list */
-        {
-          sc->pos++;
-          v.kind = SVAL_LIST;
-          return v;
-        }
+      /* #x1F #b101 #o17 : integer in base 2/8/16 (Common Lisp) — the
+       * #(...) vector form is deliberately NOT read (no vector in
+       * the subset: it falls through to an invalid value). */
       if (n == 'x' || n == 'X' || n == 'b' || n == 'B' || n == 'o' || n == 'O')
         {
           /* #x1F #b101 #o17 : integer in base 2/8/16 (Common Lisp) */

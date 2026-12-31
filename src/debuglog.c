@@ -156,6 +156,10 @@ void
 debuglog (debuglog_level_t level, const char *component,
           const char *message, ...)
 {
+  /* Validate the level FIRST: level_names[]/level_colors[] are indexed
+   * by it below, an out-of-range value would read out of bounds. */
+  if (level < DEBUGLOG_DEBUG || level > DEBUGLOG_FATAL)
+    level = DEBUGLOG_ERROR;
   if (level < log_state.min_level)
     return;
 

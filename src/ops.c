@@ -215,6 +215,11 @@ ops_do_curate (const struct dbt_request *req)
   p.round = req->cur_round;
 
   st = dbt_scan_training (scan_cb, &ctx);
+  /* Phase 9.2 audit (A5): same reconnect-and-retry-once as select and
+   * insert — the curate that lands on a dead connection is retried
+   * once on the fresh one. */
+  if (st == DBT_ST_TRANSPORT)
+    st = dbt_scan_training (scan_cb, &ctx);
   if (st != DBT_ST_OK)
     {
       free (ctx.rows);
@@ -280,22 +285,25 @@ ops_do_curate (const struct dbt_request *req)
   row.stats = stats_json;
   st = dbt_insert_curated (&row, &id);
 
-  set_response (dbt_response_curate (ops_slot, sizeof ops_slot,
-                                     st == DBT_ST_OK ? id : 0,
-                                     res.dataset_hash, res.total, res.kept,
-                                     res.dropped_quality, res.dropped_dup,
-                                     res.dropped_balance));
   free (res.ids);
   free (res.checksums);
   free (rows);
   free (ctx.rows);
   free (ctx.arena);
   free (selection_json);
+  /* Phase 9.2 audit (A5): the response slot is only installed once
+   * the transport is known to be healthy — a transport failure must
+   * leave the slot untouched (the caller reports EIO on stderr). */
   if (st == DBT_ST_TRANSPORT)
     {
       errno = EIO;
       return -1;
     }
+  set_response (dbt_response_curate (ops_slot, sizeof ops_slot,
+                                     st == DBT_ST_OK ? id : 0,
+                                     res.dataset_hash, res.total, res.kept,
+                                     res.dropped_quality, res.dropped_dup,
+                                     res.dropped_balance));
   if (st == DBT_ST_INVALID)
     {
       dbt_storage_note_invalid ();

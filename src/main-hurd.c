@@ -51,6 +51,7 @@ typedef mach_port_t *processor_name_array_t;
 #include <error.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include "ops.h"
 #include "storage.h"
@@ -136,6 +137,12 @@ main (int argc, char *argv[])
   /* Parse the command line: settrans passes the arguments that
    * follow the translator path on to us. */
   argp_parse (&argp, argc, argv, 0, 0, 0);
+
+  /* Phase 9.2: multi-tenant — the tenant is the mounting process's
+   * UID (Hurd contract: the translator runs as the tenant's UID).
+   * Root (UID 0) is the system tenant: no isolation, no quotas.
+   * Same as the verification build (main.c). */
+  dbt_storage_set_tenant ((long) getuid ());
 
   /* Connect and prepare BEFORE replying to settrans: when the
    * mount returns, the schema exists and the prepared statements

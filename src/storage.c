@@ -471,6 +471,12 @@ dbt_storage_set_tenant (long uid)
   (void) uid;
 }
 
+long
+dbt_storage_tenant_id (void)
+{
+  return 0;
+}
+
 #endif /* !HAVE_LIBPQ */
 
 /* ---------------------------------------------------------------------
