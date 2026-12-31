@@ -1195,37 +1195,42 @@ pg_select (enum dbt_table table, const char *where_col,
       && pg.tenant_id != 0)
     return DBT_ST_INVALID;
 
-  /* Build the SELECT list from the whitelist. */
+  /* Build the SELECT list from the whitelist.  Every append is
+     checked: snprintf returns the WOULD-BE length, so an unchecked
+     "off += snprintf(...)" can push off past sizeof sql and make the
+     next "sizeof sql - off" underflow to a huge size_t — a latent
+     stack overflow one whitelist change away from live. */
   {
     size_t off = 0;
     int p = 0;
     bool have_where = false;
 
-    off += (size_t) snprintf (sql + off, sizeof sql - off, "SELECT ");
-    for (int i = 0; cols[i].name != NULL && off < sizeof sql - 32; i++)
-      {
-        off += (size_t) snprintf (sql + off, sizeof sql - off, "%s%s",
-                                  i > 0 ? ", " : "", cols[i].name);
-      }
-    off += (size_t) snprintf (sql + off, sizeof sql - off,
-                              " FROM %s", sel_tables[table].name);
+#define APPENDF(...)                                                        \
+    do {                                                                    \
+      int w_ = snprintf (sql + off, sizeof sql - off, __VA_ARGS__);        \
+      if (w_ < 0 || (size_t) w_ >= sizeof sql - off)                        \
+        return DBT_ST_INVALID;                                              \
+      off += (size_t) w_;                                                   \
+    } while (0)
+
+    APPENDF ("SELECT ");
+    for (int i = 0; cols[i].name != NULL; i++)
+      APPENDF ("%s%s", i > 0 ? ", " : "", cols[i].name);
+    APPENDF (" FROM %s", sel_tables[table].name);
     if (where_col != NULL)
       {
-        off += (size_t) snprintf (sql + off, sizeof sql - off,
-                                  " WHERE %s = $%d", where_col, ++p);
+        APPENDF (" WHERE %s = $%d", where_col, ++p);
         have_where = true;
       }
     if (scoped)
-      off += (size_t) snprintf (sql + off, sizeof sql - off,
-                                "%s tenant_id IS NOT DISTINCT FROM $%d",
-                                have_where ? " AND" : " WHERE", ++p);
+      APPENDF ("%s tenant_id IS NOT DISTINCT FROM $%d",
+               have_where ? " AND" : " WHERE", ++p);
     else if (join_runs)
-      off += (size_t) snprintf (sql + off, sizeof sql - off,
-                                "%s run_id IN (SELECT id FROM runs"
-                                " WHERE tenant_id IS NOT DISTINCT FROM $%d)",
-                                have_where ? " AND" : " WHERE", ++p);
-    snprintf (sql + off, sizeof sql - off, " ORDER BY id %sLIMIT $%d",
-              order_desc ? "DESC " : "", ++p);
+      APPENDF ("%s run_id IN (SELECT id FROM runs"
+               " WHERE tenant_id IS NOT DISTINCT FROM $%d)",
+               have_where ? " AND" : " WHERE", ++p);
+    APPENDF (" ORDER BY id %sLIMIT $%d", order_desc ? "DESC " : "", ++p);
+#undef APPENDF
   }
 
   snprintf (limit_buf, sizeof limit_buf, "%ld", limit);

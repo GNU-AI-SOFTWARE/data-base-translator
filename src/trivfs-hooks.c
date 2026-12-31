@@ -34,6 +34,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <idvec.h>
 
 #include "contract.h"
 #include "ops.h"
@@ -288,6 +289,13 @@ trivfs_S_io_write (struct trivfs_protid *cred,
     return EOPNOTSUPP;
   if (!(cred->po->openmodes & O_WRITE))
     return EBADF;
+
+  /* Writer authentication: /db rows become training/curation data,
+     and a root-mounted node is the system tenant (no RLS, no quota).
+     Only a caller holding the translator's own UID may inject rows. */
+  if (cred->user == NULL
+      || !idvec_contains (cred->user->uids, getuid ()))
+    return EACCES;
 
   pod = cred->po->hook;
   if (pod == NULL)

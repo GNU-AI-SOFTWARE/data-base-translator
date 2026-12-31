@@ -390,6 +390,15 @@ static bool hset_init (struct hset *h, size_t expect)
 /* Insert KEY into the set.  A full table leaves the key out (the
  * load factor is kept below 1/2 by hset_init, so this cannot happen
  * in practice); a key already present is left as it is. */
+/* constant-time equality for the 65-byte (64 hex + NUL) keys */
+static int ct_key_eq (const char a[65], const char b[65])
+{
+  volatile unsigned char d = 0;
+  for (int k = 0; k < 65; k++)
+    d |= (unsigned char) a[k] ^ (unsigned char) b[k];
+  return d == 0;
+}
+
 static void
 hset_add (struct hset *h, const char key[65])
 {
@@ -404,7 +413,7 @@ hset_add (struct hset *h, const char key[65])
 
   while (h->keys[slot][0] != '\0')
     {
-      if (memcmp (h->keys[slot], key, 65) == 0)
+      if (ct_key_eq (h->keys[slot], key))
         return;                 /* already present */
       slot = (slot + 1) & (h->cap - 1);
     }
@@ -422,7 +431,7 @@ static bool hset_has (struct hset *h, const char key[65])
 
   while (h->keys[slot][0] != '\0')
     {
-      if (memcmp (h->keys[slot], key, 65) == 0)
+      if (ct_key_eq (h->keys[slot], key))
         return true;
       slot = (slot + 1) & (h->cap - 1);
     }
@@ -544,6 +553,12 @@ void dbt_curate (const struct dbt_scan_row *rows, size_t n,
       out->kept++;
       int w = snprintf (line, sizeof line, "%lld:%s\n", r->id,
                         r->checksum);
+      /* snprintf returns the would-be length: clamp before hashing
+         so a truncated line cannot make the hash read past it */
+      if (w < 0)
+        w = 0;
+      if ((size_t) w >= sizeof line)
+        w = (int) sizeof line - 1;
       dbt_sha256_update (&dh, line, (size_t) w);
     }
   unsigned char digest[32];
